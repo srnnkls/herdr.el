@@ -480,5 +480,236 @@ from, and a herd on the wrong server can reach nobody."
                           "/tmp/shared.sock"))))
     (should (equal "cmw" (herdr-herd-session-at-point)))))
 
+(ert-deftest herdr-herd-asynchronous-calls-take-the-synchronous-arguments-and-two-continuations ()
+  (should (equal (and (fboundp 'herdr-herd-live-agents-async)
+                      (func-arity 'herdr-herd-live-agents-async))
+                 '(1 . 3)))
+  (should (equal (mapcar (lambda (name)
+                           (cons name (and (fboundp name) (cdr (func-arity name)))))
+                         '(herdr-agent-list-async
+                           herdr-agent-rename-async
+                           herdr-agent--available-name-async
+                           herdr-agent--repository-async))
+                 '((herdr-agent-list-async . 3)
+                   (herdr-agent-rename-async . 4)
+                   (herdr-agent--available-name-async . 4)
+                   (herdr-agent--repository-async . 3)))))
+
+;;;; Reading the live agents without waiting
+
+(defvar herdr-herd-tests--waits nil
+  "Names of the primitives that wait on another process, newest first.")
+
+(defvar herdr-herd-tests--requests nil
+  "Each `herdr-request-async' call as (SOCKET METHOD PARAMS CALLBACK ERRBACK).
+Newest first; a test settles one by calling its CALLBACK or ERRBACK.")
+
+(defvar herdr-herd-tests--session-lists nil
+  "Each `herdr session' run as (ARGS CALLBACK ERRBACK), newest first.")
+
+(defvar herdr-herd-tests--kept-names nil
+  "Entries `herdr-agent-keep-names' was called with, newest first.")
+
+(defmacro herdr-herd-tests--with-async-servers (&rest body)
+  "Run BODY with herdr and its CLI reached only through captured continuations.
+The shared session is configured, the state file holds no assignment,
+and a primitive that waits on another process records its name in
+`herdr-herd-tests--waits' before failing as an unreachable herdr does."
+  (declare (indent 0) (debug (body)))
+  `(let* ((config (make-temp-file "herdr-herd-tests" t))
+          (process-environment (cons (concat "XDG_CONFIG_HOME=" config)
+                                     process-environment))
+          (herdr-session 'shared)
+          (herdr-socket-path nil)
+          (herdr-session-alist nil)
+          (herdr-project-sessions nil)
+          (herdr-state-file (expand-file-name "absent.eld" config))
+          (herdr--stored-assignments nil)
+          (herdr-session-functions '(herdr-agent-sessions))
+          (herdr-herd-tests--waits nil)
+          (herdr-herd-tests--requests nil)
+          (herdr-herd-tests--session-lists nil)
+          (herdr-herd-tests--kept-names nil)
+          (native-comp-enable-subr-trampolines nil))
+     (unwind-protect
+         (cl-letf (((symbol-function 'herdr-request-async)
+                    (lambda (method params callback &optional errback _timeout)
+                      (push (list (herdr-socket-file) method params callback errback)
+                            herdr-herd-tests--requests)
+                      t))
+                   ((symbol-function 'herdr--session-cli-async)
+                    (lambda (args callback errback)
+                      (push (list args callback errback)
+                            herdr-herd-tests--session-lists)))
+                   ((symbol-function 'herdr-agent-keep-names)
+                    (lambda (entries)
+                      (push entries herdr-herd-tests--kept-names)
+                      entries))
+                   ((symbol-function 'herdr--send-request)
+                    (lambda (&rest _)
+                      (push 'herdr--send-request herdr-herd-tests--waits)
+                      (signal 'herdr-error (list "no herdr socket"))))
+                   ((symbol-function 'herdr--read-line)
+                    (lambda (&rest _) (push 'herdr--read-line herdr-herd-tests--waits) nil))
+                   ((symbol-function 'herdr--await)
+                    (lambda (&rest _) (push 'herdr--await herdr-herd-tests--waits) nil))
+                   ((symbol-function 'call-process)
+                    (lambda (&rest _) (push 'call-process herdr-herd-tests--waits) 1))
+                   ((symbol-function 'process-file)
+                    (lambda (&rest _) (push 'process-file herdr-herd-tests--waits) 1))
+                   ((symbol-function 'process-lines)
+                    (lambda (&rest _) (push 'process-lines herdr-herd-tests--waits) nil))
+                   ((symbol-function 'accept-process-output)
+                    (lambda (&rest _)
+                      (push 'accept-process-output herdr-herd-tests--waits)
+                      nil)))
+           ,@body)
+       (delete-directory config t))))
+
+(defun herdr-herd-tests--running (&rest names)
+  "Answer the captured `herdr session list' with NAMES running beside default."
+  (let ((run (seq-find (lambda (run) (equal (car run) '("list")))
+                       herdr-herd-tests--session-lists)))
+    (should run)
+    (funcall (nth 1 run)
+             `((sessions ((name . "default") (running . t))
+                         ,@(mapcar (lambda (name) `((name . ,name) (running . t)))
+                                   names))))))
+
+(defun herdr-herd-tests--requests-to (session method)
+  "Return the captured requests of METHOD to SESSION's socket, newest first."
+  (let ((socket (herdr-session-socket session)))
+    (seq-filter (lambda (request)
+                  (and (equal (nth 0 request) socket) (equal (nth 1 request) method)))
+                herdr-herd-tests--requests)))
+
+(defun herdr-herd-tests--answer (session method result)
+  "Answer SESSION's newest captured METHOD request with RESULT."
+  (let ((request (car (herdr-herd-tests--requests-to session method))))
+    (should request)
+    (funcall (nth 3 request) result)))
+
+(defun herdr-herd-tests--time-out (session method)
+  "Fail SESSION's newest captured METHOD request as a silent herdr does."
+  (let ((request (car (herdr-herd-tests--requests-to session method))))
+    (should request)
+    (funcall (nth 4 request) '(herdr-error "Timed out waiting for herdr response"))))
+
+(defun herdr-herd-tests--pinged-p ()
+  "Return non-nil when any server was sent a ping."
+  (seq-some (lambda (request) (equal (nth 1 request) "ping"))
+            herdr-herd-tests--requests))
+
+(defun herdr-herd-tests--brief (entries)
+  "Return ENTRIES as (NAME PANE-LABEL SESSION) lists."
+  (mapcar (lambda (entry)
+            (list (alist-get 'name entry)
+                  (alist-get 'pane_label entry)
+                  (alist-get 'session entry)))
+          entries))
+
+(defconst herdr-herd-tests--shared-panes
+  '((panes ((pane_id . "w1:p1") (label . "reviewer"))
+           ((pane_id . "w1:p2"))))
+  "What the shared server answers `pane.list' with.")
+
+(defconst herdr-herd-tests--shared-agents
+  '((agents ((pane_id . "w1:p1") (terminal_id . "t1") (agent . "claude")
+             (name . "one")
+             (agent_session (agent . "claude") (kind . "id") (value . "s1")))
+            ((pane_id . "w1:p2") (terminal_id . "t2") (agent . "shell")
+             (name . "bare"))))
+  "What the shared server answers `agent.list' with.
+Only the first agent has an agent session, so only it is live.")
+
+(defun herdr-herd-tests--answer-shared ()
+  "Settle every read the shared server is asked for its agents."
+  (herdr-herd-tests--answer 'shared "pane.list" herdr-herd-tests--shared-panes)
+  (herdr-herd-tests--answer 'shared "agent.list" herdr-herd-tests--shared-agents))
+
+(ert-deftest herdr-herd-live-agents-async-answers-with-the-sessions-that-answered ()
+  "A silent session is skipped once its reads fail, and no server is pinged."
+  (herdr-herd-tests--with-async-servers
+    (let (results errors)
+      (herdr-herd-live-agents-async (lambda (entries) (push entries results))
+                                    (lambda (error) (push error errors)))
+      (should-not results)
+      (herdr-herd-tests--running "beta")
+      (herdr-herd-tests--answer-shared)
+      (should-not results)
+      (herdr-herd-tests--time-out "beta" "pane.list")
+      (should (= 1 (length results)))
+      (should (equal '(("one" "reviewer" shared))
+                     (herdr-herd-tests--brief (car results))))
+      (should (equal (herdr-session-server-key 'shared)
+                     (alist-get 'server_key (car (car results)))))
+      (should-not errors)
+      (should (= 1 (length (herdr-herd-tests--requests-to "beta" "pane.list"))))
+      (should-not (herdr-herd-tests--pinged-p))
+      (should-not herdr-herd-tests--kept-names)
+      (should-not herdr-herd-tests--waits))))
+
+(ert-deftest herdr-herd-live-agents-async-reads-past-the-dashboard-in-the-current-buffer ()
+  "Callbacks run with the dashboard current still read every session."
+  (herdr-herd-tests--with-async-servers
+    (let ((dashboard (generate-new-buffer "*herdr-status*"))
+          (dashboard-read nil)
+          results errors)
+      (unwind-protect
+          (with-current-buffer dashboard
+            (setq-local herdr-entries-in-scope-function
+                        (lambda ()
+                          (setq dashboard-read t)
+                          (list (herdr-herd-tests--entry
+                                 "/tmp/projects/memex/" "a" :name "on-screen"))))
+            (herdr-herd-live-agents-async (lambda (entries) (push entries results))
+                                          (lambda (error) (push error errors)))
+            (herdr-herd-tests--running "beta")
+            (herdr-herd-tests--answer-shared)
+            (herdr-herd-tests--time-out "beta" "pane.list")
+            (should (eq dashboard (current-buffer)))
+            (should (equal '((("one" "reviewer" shared)))
+                           (mapcar #'herdr-herd-tests--brief results)))
+            (should-not errors)
+            (should-not dashboard-read)
+            (should-not (herdr-herd-tests--pinged-p))
+            (should-not herdr-herd-tests--waits))
+        (kill-buffer dashboard)))))
+
+(ert-deftest herdr-herd-live-agents-async-keeps-the-synchronous-order ()
+  "Entries come in session order however the sessions settle."
+  (herdr-herd-tests--with-async-servers
+    (let (results errors)
+      (herdr-herd-live-agents-async (lambda (entries) (push entries results))
+                                    (lambda (error) (push error errors)))
+      (herdr-herd-tests--running "beta")
+      (herdr-herd-tests--answer "beta" "pane.list" '((panes ((pane_id . "w2:p1")))))
+      (herdr-herd-tests--answer
+       "beta" "agent.list"
+       '((agents ((pane_id . "w2:p1") (terminal_id . "t9") (agent . "codex")
+                  (name . "two")
+                  (agent_session (agent . "codex") (kind . "id") (value . "s2"))))))
+      (should-not results)
+      (herdr-herd-tests--answer-shared)
+      (should (equal '((("one" "reviewer" shared) ("two" nil "beta")))
+                     (mapcar #'herdr-herd-tests--brief results)))
+      (should-not errors)
+      (should-not herdr-herd-tests--waits))))
+
+(ert-deftest herdr-herd-live-agents-async-fails-only-when-no-session-answered ()
+  (herdr-herd-tests--with-async-servers
+    (let (results errors)
+      (herdr-herd-live-agents-async (lambda (entries) (push entries results))
+                                    (lambda (error) (push error errors)))
+      (herdr-herd-tests--running "beta")
+      (herdr-herd-tests--time-out 'shared "pane.list")
+      (should-not errors)
+      (herdr-herd-tests--time-out "beta" "pane.list")
+      (should-not results)
+      (should (= 1 (length errors)))
+      (should (memq 'herdr-error (get (car (car errors)) 'error-conditions)))
+      (should-not (herdr-herd-tests--pinged-p))
+      (should-not herdr-herd-tests--waits))))
+
 (provide 'herdr-herd-tests)
 ;;; herdr-herd-tests.el ends here

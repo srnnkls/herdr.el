@@ -1118,19 +1118,23 @@ looks for a replacement buffer runs into."
                          #'string<)
                    '("term_alpha" "term_beta")))
     (dolist (session '("alpha" "beta"))
-      (dolist (method '("ping" "agent.list" "pane.list"))
+      (should (= (herdr-tests--request-count session "ping") 0))
+      (dolist (method '("agent.list" "pane.list"))
         (should (= (herdr-tests--request-count session method) 1))))
-    (should (= (length herdr-tests--requests) 6))))
+    (should (= (length herdr-tests--requests) 4))))
 
 (ert-deftest herdr-request-cache-answers-a-repeated-read-once ()
   (herdr-tests--with-servers
     (herdr-with-request-cache
       (let ((herdr-session "alpha"))
+        (herdr-available-p)
         (herdr-available-p))
       (herdr-sessions)
       (herdr-sessions))
+    (should (= (herdr-tests--request-count "alpha" "ping") 1))
+    (should (= (herdr-tests--request-count "beta" "ping") 0))
     (dolist (session '("alpha" "beta"))
-      (dolist (method '("ping" "agent.list" "pane.list"))
+      (dolist (method '("agent.list" "pane.list"))
         (should (= (herdr-tests--request-count session method) 1))))))
 
 (ert-deftest herdr-request-cache-forgets-reads-after-a-change ()
@@ -1258,6 +1262,179 @@ RESPOND is called with each connection and the request line it sent."
       (should-not (herdr-request-async "ping" nil #'ignore
                                        (lambda (err) (setq failure err))))
       (should (eq (car failure) 'herdr-error)))))
+
+(defvar native-comp-enable-subr-trampolines)
+
+(defvar herdr-tests--waits nil
+  "Names of the primitives that wait on another process, newest first.")
+
+(defvar herdr-tests--async-requests nil
+  "Each `herdr-request-async' call as (SOCKET METHOD PARAMS CALLBACK ERRBACK).
+Newest first; the test settles one by calling its CALLBACK or ERRBACK.")
+
+(defmacro herdr-tests--with-async-herdr (&rest body)
+  "Run BODY with herdr reached only through captured asynchronous requests.
+A primitive that waits on another process records its name in
+`herdr-tests--waits', and `herdr--send-request' then fails as an
+unreachable herdr does."
+  (declare (indent 0) (debug (body)))
+  `(let ((herdr-tests--waits nil)
+         (herdr-tests--async-requests nil)
+         (native-comp-enable-subr-trampolines nil))
+     (cl-letf (((symbol-function 'herdr-request-async)
+                (lambda (method params callback &optional errback _timeout)
+                  (push (list (herdr-socket-file) method params callback errback)
+                        herdr-tests--async-requests)
+                  t))
+               ((symbol-function 'herdr--send-request)
+                (lambda (&rest _)
+                  (push 'herdr--send-request herdr-tests--waits)
+                  (signal 'herdr-error (list "no herdr socket"))))
+               ((symbol-function 'herdr--read-line)
+                (lambda (&rest _) (push 'herdr--read-line herdr-tests--waits) nil))
+               ((symbol-function 'herdr--await)
+                (lambda (&rest _) (push 'herdr--await herdr-tests--waits) nil))
+               ((symbol-function 'process-file)
+                (lambda (&rest _) (push 'process-file herdr-tests--waits) 1))
+               ((symbol-function 'process-lines)
+                (lambda (&rest _) (push 'process-lines herdr-tests--waits) nil))
+               ((symbol-function 'shell-command-to-string)
+                (lambda (&rest _) (push 'shell-command-to-string herdr-tests--waits) ""))
+               ((symbol-function 'call-process-region)
+                (lambda (&rest _) (push 'call-process-region herdr-tests--waits) 1))
+               ((symbol-function 'call-process)
+                (lambda (&rest _) (push 'call-process herdr-tests--waits) 1))
+               ((symbol-function 'accept-process-output)
+                (lambda (&rest _) (push 'accept-process-output herdr-tests--waits) nil)))
+       ,@body)))
+
+(defun herdr-tests--async-request (socket method)
+  "Return the newest captured request of METHOD to SOCKET."
+  (seq-find (lambda (request)
+              (and (equal (nth 0 request) socket) (equal (nth 1 request) method)))
+            herdr-tests--async-requests))
+
+(defun herdr-tests--async-count (socket method)
+  "Return how many requests of METHOD went to SOCKET."
+  (cl-count-if (lambda (request)
+                 (and (equal (nth 0 request) socket) (equal (nth 1 request) method)))
+               herdr-tests--async-requests))
+
+(ert-deftest herdr-prefetch-rounds-reruns-as-each-server-settles-and-sends-writes-after ()
+  (herdr-tests--with-async-herdr
+    (let* ((alpha "/tmp/herdr-rounds-alpha.sock")
+           (silent "/tmp/herdr-rounds-silent.sock")
+           (agents '((agents ((terminal_id . "t1") (agent . "claude")))))
+           (runs 0)
+           (write-answers nil)
+           (results nil)
+           (errors nil))
+      (herdr-prefetch-rounds
+       (lambda ()
+         (cl-incf runs)
+         (let ((answers
+                (mapcar (lambda (socket)
+                          (let ((herdr-socket-path socket))
+                            (cons socket
+                                  (condition-case nil
+                                      (or (herdr-request "agent.list") 'unreachable)
+                                    (herdr-error 'unreachable)))))
+                        (list alpha silent))))
+           (unless (eq (alist-get alpha answers nil nil #'equal) 'unreachable)
+             (let ((herdr-socket-path alpha))
+               (push (herdr-request "agent.rename" '((target . "t1") (name . "kept")))
+                     write-answers)))
+           answers))
+       (lambda (value) (push value results))
+       (lambda (error) (push error errors)))
+      (should (= runs 1))
+      (should (= (herdr-tests--async-count alpha "agent.list") 1))
+      (should (= (herdr-tests--async-count silent "agent.list") 1))
+      (should-not results)
+      (funcall (nth 3 (herdr-tests--async-request alpha "agent.list")) agents)
+      (should (= runs 2))
+      (should-not results)
+      (should (equal write-answers '(nil)))
+      (should (= (herdr-tests--async-count alpha "agent.rename") 1))
+      (should (= (herdr-tests--async-count silent "agent.list") 1))
+      (when-let* ((written (nth 3 (herdr-tests--async-request alpha "agent.rename"))))
+        (funcall written '((ok . t))))
+      (should-not results)
+      (funcall (nth 4 (herdr-tests--async-request silent "agent.list"))
+               '(herdr-error "Timed out waiting for herdr response"))
+      (should (equal results `(((,alpha . ,agents) (,silent . unreachable)))))
+      (should-not errors)
+      (should (= (herdr-tests--async-count silent "agent.list") 1))
+      (should (= (herdr-tests--async-count alpha "agent.list") 1))
+      (should (= (herdr-tests--async-count alpha "agent.rename") 1))
+      (should-not (delq nil write-answers))
+      (should-not herdr-tests--waits))))
+
+(ert-deftest herdr-prefetch-rounds-stops-a-server-after-its-discovery-rounds ()
+  (herdr-tests--with-async-herdr
+    (let ((herdr-socket-path "/tmp/herdr-rounds-deep.sock")
+          (herdr-discovery-rounds 2)
+          (runs 0)
+          (answered nil)
+          (results nil))
+      (herdr-prefetch-rounds
+       (lambda ()
+         (cl-incf runs)
+         (let ((step 0))
+           (while (condition-case nil
+                      (herdr-request "pane.list" `((step . ,step)))
+                    (herdr-error nil))
+             (cl-incf step))
+           step))
+       (lambda (value) (push value results)))
+      (dotimes (_ 10)
+        (when-let* ((request (seq-find (lambda (request) (not (memq request answered)))
+                                       (reverse herdr-tests--async-requests))))
+          (push request answered)
+          (funcall (nth 3 request) '((panes)))))
+      (should (= runs 3))
+      (should (equal results '(2)))
+      (should-not herdr-tests--waits))))
+
+(ert-deftest herdr-prefetch-rounds-settles-every-follower-when-one-signals ()
+  (herdr-tests--with-async-herdr
+    (let* ((herdr-socket-path "/tmp/herdr-rounds-follow.sock")
+           (agents '((agents ((terminal_id . "t1")))))
+           (read (lambda ()
+                   (condition-case nil
+                       (herdr-request "agent.list")
+                     (herdr-error 'unreachable))))
+           (results nil)
+           (lead (herdr-prefetch-rounds
+                  read (lambda (value) (push (cons 'lead value) results)))))
+      (herdr-prefetch-rounds read (lambda (_) (error "Follower failed")) nil lead)
+      (herdr-prefetch-rounds
+       read (lambda (value) (push (cons 'second value) results)) nil lead)
+      (should (= (herdr-tests--async-count herdr-socket-path "agent.list") 1))
+      (should-error
+       (funcall (nth 3 (herdr-tests--async-request herdr-socket-path "agent.list"))
+                agents))
+      (should (equal (alist-get 'lead results) agents))
+      (should (equal (alist-get 'second results) agents))
+      (should-not herdr-tests--waits))))
+
+(ert-deftest herdr-prefetch-rounds-records-a-read-it-does-not-know-as-a-lookup ()
+  (herdr-tests--with-async-herdr
+    (let ((herdr-socket-path "/tmp/herdr-rounds-explain.sock")
+          (explanation '((explanation . "waiting on input")))
+          (results nil))
+      (herdr-prefetch-rounds
+       (lambda ()
+         (condition-case nil
+             (herdr-request "agent.explain" '((target . "t1")))
+           (herdr-error 'unreachable)))
+       (lambda (value) (push value results)))
+      (should-not results)
+      (funcall (nth 3 (herdr-tests--async-request herdr-socket-path "agent.explain"))
+               explanation)
+      (should (equal results (list explanation)))
+      (should (= (herdr-tests--async-count herdr-socket-path "agent.explain") 1))
+      (should-not herdr-tests--waits))))
 
 (ert-deftest herdr-visit-shows-a-live-buffer-instead-of-attaching ()
   (let ((buffer (get-buffer-create "*herdr: visit*"))

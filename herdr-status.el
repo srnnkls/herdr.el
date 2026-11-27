@@ -479,11 +479,10 @@ again until every function answers nil.")
 herdr again, as the redraw that waited would have; a fetch waiting
 outlives a cached redraw deferred after it.")
 
-(defvar-local herdr-status--fetch-keys nil
-  "Reads the dashboard's last fetch asked herdr, as request cache keys.")
-
-(defvar-local herdr-status--fetching nil
-  "Non-nil while a prefetch is out; `again' when a refresh waits for it.")
+(defvar-local herdr-status--rounds nil
+  "The `herdr-prefetch-rounds' handle of the current automatic refresh.
+Its marks of reads herdr did not answer hold until the next automatic
+refresh starts.")
 
 ;;;; Collection
 
@@ -1663,11 +1662,14 @@ was read stays good for `herdr-status-preview-ttl' seconds."
                  (< (float-time (time-since (cadr cached)))
                     herdr-status-preview-ttl))
             (cddr cached)
-          (let ((lines (herdr-status--read-preview entry)))
-            (setq herdr-status--previews
-                  (cons (cons key (cons (current-time) lines))
-                        (assoc-delete-all key herdr-status--previews)))
-            lines))))))
+          (let* ((herdr--request-missed nil)
+                 (lines (herdr-status--read-preview entry)))
+            (if herdr--request-missed
+                (or lines (cddr cached))
+              (setq herdr-status--previews
+                    (cons (cons key (cons (current-time) lines))
+                          (assoc-delete-all key herdr-status--previews)))
+              lines)))))))
 
 (declare-function memex-markdown-render "ext:memex-markdown" (markdown &optional code))
 
@@ -1745,10 +1747,12 @@ so a bare pane's scrollback is drawn as the lines it came in."
     (when target
       (if-let* ((cached (assoc target herdr-status--details)))
           (cdr cached)
-        (let ((status (condition-case nil
-                          (herdr-agent-status target)
-                        (error nil))))
-          (push (cons target status) herdr-status--details)
+        (let* ((herdr--request-missed nil)
+               (status (condition-case nil
+                           (herdr-agent-status target)
+                         (error nil))))
+          (unless herdr--request-missed
+            (push (cons target status) herdr-status--details))
           status)))))
 
 (defun herdr-status--insert-adapter (entry &optional indent)
@@ -2129,10 +2133,12 @@ Nil leaves a section the dashboard has not drawn before to its default."
 
 (defvar herdr-status-refresh-hook nil
   "Functions run in a dashboard buffer once it has been drawn.
+An automatic refresh runs them once, after its last round.
 `herdr-status-cached-agents' answers with the entries it was drawn from,
-so what a hook wants of them costs no further request.  A hook that
-reaches herdr should leave the work to a timer rather than hold up the
-redraw.")
+so what a hook wants of them costs no further request.  After an
+automatic refresh they run under its `herdr-prefetch-rounds' answers,
+where a read herdr has not answered reads as unreachable; beyond herdr
+requests they must not wait on another process.")
 
 (defvar herdr-status-sections-functions nil
   "Functions inserting sections at the top of the dashboard.
@@ -2178,9 +2184,7 @@ inserts above all of them."
               (setq waiting t)
             (let ((cached (eq herdr-status--deferred 'cached)))
               (setq herdr-status--deferred nil)
-              (condition-case nil
-                  (herdr-status--redraw cached)
-                (herdr-error nil)))))))
+              (herdr-status--refresh-rounds cached))))))
     (unless waiting
       (cancel-timer herdr-status--deferred-timer)
       (setq herdr-status--deferred-timer nil))))
@@ -2214,6 +2218,17 @@ that section folds it away too."
         (herdr-status--draw-1 cached))
     (herdr-status--keep-root)))
 
+(defun herdr-status--draw-recording ()
+  "Read this dashboard's records from herdr for a draw that is not cached.
+Inside a `herdr-prefetch-rounds' run the reads are answered from the
+round's answers, and a read the round lacks reads as unreachable."
+  (herdr-with-request-cache
+    (setq herdr-status--session-records (herdr-status--collect-sessions)
+          herdr-status--entries (herdr-status--collect-entries)
+          herdr-status--details nil))
+  (herdr-follow-labels herdr-status--entries)
+  (herdr-status--stamp-revisions herdr-status--entries))
+
 (defun herdr-status--keep-root ()
   "Leave an empty root section unless a draw finished one.
 `magit-section-mode' reads the root after every command, so a draw that
@@ -2232,18 +2247,11 @@ fails before inserting it, or partway through, would raise on each one."
         (starts (mapcar (lambda (window) (cons window (window-start window)))
                         (get-buffer-window-list nil nil t))))
     (setq herdr-status--visibility (herdr-status--recorded-visibility))
-    (unless cached
-      (herdr-with-request-cache
-        (setq herdr-status--session-records (herdr-status--collect-sessions)
-              herdr-status--entries (herdr-status--collect-entries)
-              herdr-status--details nil
-              herdr-status--fetch-keys
-              (let (keys)
-                (maphash (lambda (key _) (push key keys)) herdr--request-cache)
-                keys)))
-      (herdr-follow-labels herdr-status--entries)
-      (herdr-status--stamp-revisions herdr-status--entries))
-    (herdr--prune-session-targets herdr-status--entries)
+    (let ((herdr--request-missed nil))
+      (unless cached
+        (herdr-status--draw-recording))
+      (unless (or cached herdr--request-missed)
+        (herdr--prune-session-targets herdr-status--entries)))
     (setq herdr-status--panes
           (herdr-status--orphan-panes herdr-status--session-records
                                       herdr-status--entries))
@@ -2303,7 +2311,8 @@ fails before inserting it, or partway through, would raise on each one."
       (when (window-live-p window)
         (set-window-start window (min start (point-max)) t)))
     (herdr-status--shade-foreground)
-    (run-hooks 'herdr-status-refresh-hook)))
+    (unless herdr--request-recording
+      (run-hooks 'herdr-status-refresh-hook))))
 
 (defun herdr-status--expanded-sections ()
   "Return the agent rows `herdr-status-expanded-states' speaks for.
@@ -2412,28 +2421,50 @@ the next idle spell instead, unless a lifecycle event asked for it."
         (herdr-status-request-refresh)
       (herdr-status--refresh-shown-buffers))))
 
-(defun herdr-status--refresh-prefetched ()
-  "Refresh the dashboard from the reads of its last fetch, asked at once.
-Emacs does not wait for herdr's answers: the dashboard redraws once they
-are all in.  A dashboard that has not fetched yet refreshes now."
-  (cond
-   (herdr-status--fetching (setq herdr-status--fetching 'again))
-   ((null herdr-status--fetch-keys) (herdr-status-refresh))
-   (t
-    (setq herdr-status--fetching t)
-    (let ((buffer (current-buffer)))
-      (herdr-prefetch
-       herdr-status--fetch-keys
-       (lambda (answers)
-         (when (buffer-live-p buffer)
-           (with-current-buffer buffer
-             (let ((again (eq herdr-status--fetching 'again)))
-               (setq herdr-status--fetching nil)
-               (condition-case nil
-                   (let ((herdr--request-cache answers))
-                     (herdr-status-refresh))
-                 (herdr-error nil))
-               (when again (herdr-status--refresh-prefetched)))))))))))
+(defun herdr-status--refresh-rounds (&optional cached)
+  "Refresh this dashboard through one `herdr-prefetch-rounds' call.
+Each round redraws it with `herdr-status--redraw-round', from the records
+the last fetch left when CACHED, and `herdr-status-refresh-hook' runs once
+every server has settled, unless the last draw was put off: the hook then
+runs after the put-off draw instead.  A refresh that is not CACHED takes
+over from the one before it, whose answers stand in for reads still out,
+and from the CACHED refreshes started before it, which stop drawing."
+  (let ((buffer (current-buffer))
+        (lead (and cached herdr-status--rounds))
+        (rounds nil))
+    (herdr-prefetch-rounds
+     (lambda ()
+       (unless rounds
+         (setq rounds herdr--request-recording)
+         (unless cached
+           (setq lead rounds)
+           (with-current-buffer buffer (setq herdr-status--rounds rounds))))
+       (when (herdr-status--current-rounds-p buffer lead)
+         (herdr-status--redraw-round buffer cached)))
+     (lambda (_)
+       (when (herdr-status--current-rounds-p buffer lead)
+         (with-current-buffer buffer
+           (unless herdr-status--deferred
+             (let ((herdr--request-recording rounds))
+               (run-hooks 'herdr-status-refresh-hook))))))
+     (lambda (error)
+       (unless (memq 'herdr-error (get (car error) 'error-conditions))
+         (signal (car error) (cdr error))))
+     herdr-status--rounds)))
+
+(defun herdr-status--current-rounds-p (buffer lead)
+  "Return non-nil when a refresh led by LEAD may still draw dashboard BUFFER.
+LEAD is the refresh that is not cached it started under, which gives way
+to the next such refresh."
+  (and (buffer-live-p buffer)
+       (eq lead (buffer-local-value 'herdr-status--rounds buffer))))
+
+(defun herdr-status--redraw-round (buffer &optional cached)
+  "Redraw dashboard BUFFER for a round, from its last records when CACHED."
+  (with-current-buffer buffer
+    (if cached
+        (herdr-status--redraw t)
+      (herdr-status-refresh))))
 
 (defun herdr-status--refresh-shown-buffers ()
   "Redraw every dashboard a window shows, and mark the others stale."
@@ -2442,9 +2473,7 @@ are all in.  A dashboard that has not fetched yet refreshes now."
       (if (not (get-buffer-window buffer t))
           (setq herdr-status--stale t)
         (setq herdr-status--stale nil)
-        (condition-case nil
-            (herdr-status--refresh-prefetched)
-          (herdr-error nil))))))
+        (herdr-status--refresh-rounds)))))
 
 (defun herdr-status--shown (_window)
   "Refresh this dashboard once a window shows it again, when it is stale."
@@ -2469,7 +2498,7 @@ dashboard redrew.  Honours `herdr-status-auto-refresh'."
           (cond
            (herdr-status--refreshing nil)
            ((or (null ready-p) (funcall ready-p))
-            (herdr-status--redraw t))
+            (herdr-status--refresh-rounds t))
            (t
             (setq complete nil)
             (herdr-status-request-refresh))))))

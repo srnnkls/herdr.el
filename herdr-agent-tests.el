@@ -4232,3 +4232,184 @@ dashboard's keys over to evil for every test after this one."
             (should (string-match-p "herdr update --handoff" (buffer-string)))))
       (delete-file script)
       (when (get-buffer "*herdr-update*") (kill-buffer "*herdr-update*")))))
+
+(defvar native-comp-enable-subr-trampolines)
+
+(defun herdr-agent-tests--run-async (answer start done-p)
+  "Call START, then answer the herdr requests it sends until DONE-P holds.
+ANSWER is called with a request's socket, method and params and returns
+herdr's result or signals its error.  No request is answered before
+START returns.  Return a plist: `:sent', every request as (SOCKET METHOD
+PARAMS) in the order sent, and `:waited', every waiting primitive
+reached meanwhile."
+  (let* ((deadline (+ (float-time) herdr-request-timeout))
+         (native-comp-enable-subr-trampolines nil)
+         pending sent waited
+         (record (lambda (primitive) (lambda (&rest _) (push primitive waited) nil))))
+    (cl-letf (((symbol-function 'herdr-request-async)
+               (lambda (method params callback &optional errback _timeout)
+                 (let ((request (list (herdr-socket-file) method params)))
+                   (push request sent)
+                   (setq pending (append pending (list (list request callback errback))))
+                   t)))
+              ((symbol-function 'herdr--send-request) (funcall record 'herdr--send-request))
+              ((symbol-function 'herdr--read-line) (funcall record 'herdr--read-line))
+              ((symbol-function 'herdr--await) (funcall record 'herdr--await))
+              ((symbol-function 'accept-process-output)
+               (funcall record 'accept-process-output))
+              ((symbol-function 'call-process) (funcall record 'call-process))
+              ((symbol-function 'call-process-region) (funcall record 'call-process-region))
+              ((symbol-function 'process-file) (funcall record 'process-file))
+              ((symbol-function 'process-lines) (funcall record 'process-lines))
+              ((symbol-function 'shell-command-to-string)
+               (funcall record 'shell-command-to-string)))
+      (funcall start)
+      (while (and (or pending (not (funcall done-p)))
+                  (< (float-time) deadline))
+        (if-let* ((next (pop pending)))
+            (pcase-let* ((`((,socket ,method ,params) ,callback ,errback) next)
+                         (`(,settle . ,value)
+                          (condition-case err
+                              (cons callback (funcall answer socket method params))
+                            ((herdr-error herdr-api-error) (cons errback err)))))
+              (when settle (funcall settle value)))
+          (sleep-for 0.01))))
+    (list :sent (nreverse sent) :waited (nreverse waited))))
+
+(ert-deftest herdr-agent-list-and-available-name-answer-from-herdr-without-waiting ()
+  (let* ((server (expand-file-name "herdr-async-a.sock" temporary-file-directory))
+         (gone (expand-file-name "herdr-async-gone.sock" temporary-file-directory))
+         (herdr-socket-path (expand-file-name "herdr-async-other.sock"
+                                              temporary-file-directory))
+         (herdr-agent--sessions (make-hash-table :test #'equal))
+         (agents '(((terminal_id . "t1") (name . "review"))
+                   ((terminal_id . "t2") (name . "review-2"))))
+         listed named refused lost failed)
+    (let ((run (herdr-agent-tests--run-async
+                (lambda (socket method _params)
+                  (cond
+                   ((equal socket gone) (signal 'herdr-error (list "no herdr socket")))
+                   ((equal method "agent.list") `((agents . ,agents)))
+                   (t (signal 'herdr-api-error (list "unknown_method" method)))))
+                (lambda ()
+                  (herdr-agent-list-async (lambda (result) (push result listed))
+                                          (lambda (error) (push error failed))
+                                          server)
+                  (herdr-agent-list-async (lambda (result) (push result listed))
+                                          (lambda (error) (push error lost))
+                                          gone)
+                  (herdr-agent--available-name-async
+                   "review" server
+                   (lambda (name) (push name named))
+                   (lambda (error) (push error failed)))
+                  (herdr-agent--available-name-async
+                   "Not Valid" server
+                   (lambda (name) (push name named))
+                   (lambda (error) (push error refused)))
+                  (should-not (or listed named lost)))
+                (lambda () (and listed named lost refused)))))
+      (should (equal listed (list agents)))
+      (should (equal named '("review-3")))
+      (should (equal (mapcar #'car refused) '(user-error)))
+      (should (equal (mapcar #'car lost) '(herdr-error)))
+      (should-not failed)
+      (should (equal (seq-uniq (mapcar (lambda (request) (file-truename (car request)))
+                                       (plist-get run :sent)))
+                     (list (file-truename server) (file-truename gone))))
+      (should-not (plist-get run :waited)))))
+
+(ert-deftest herdr-agent-rename-async-renames-and-keeps-the-title-without-waiting ()
+  (let* ((server (expand-file-name "herdr-async-a.sock" temporary-file-directory))
+         (herdr-agent--sessions (make-hash-table :test #'equal))
+         renamed failed)
+    (let* ((run (herdr-agent-tests--run-async
+                 (lambda (_socket method params)
+                   (pcase method
+                     ("agent.rename"
+                      (if (equal (alist-get 'target params) "t2")
+                          (signal 'herdr-api-error '("name_taken" "name in use"))
+                        `((agent . ((terminal_id . "t1")
+                                    (name . ,(alist-get 'name params)))))))
+                     ("agent.get"
+                      `((agent . ((terminal_id . ,(alist-get 'target params))
+                                  (pane_id . "w1:p7")))))
+                     ("pane.report_metadata" '((ok . t)))
+                     (_ (signal 'herdr-api-error (list "unknown_method" method)))))
+                 (lambda ()
+                   (herdr-agent-rename-async (cons server "t1") "API Review: v2 "
+                                             (lambda (answer) (push answer renamed))
+                                             (lambda (error) (push error failed)))
+                   (herdr-agent-rename-async (cons server "t2") "taken"
+                                             (lambda (answer) (push answer renamed))
+                                             (lambda (error) (push error failed)))
+                   (should-not (or renamed failed)))
+                 (lambda () (and renamed failed))))
+           (sent (plist-get run :sent))
+           (sent-as (lambda (method)
+                      (seq-filter (lambda (request) (equal (nth 1 request) method))
+                                  sent))))
+      (should (equal renamed
+                     '(((agent . ((terminal_id . "t1") (name . "api-review-v2")))))))
+      (should (equal (mapcar #'car failed) '(herdr-api-error)))
+      (should (equal (sort (mapcar (lambda (request)
+                                     (cons (alist-get 'target (nth 2 request))
+                                           (alist-get 'name (nth 2 request))))
+                                   (funcall sent-as "agent.rename"))
+                           (lambda (a b) (string< (car a) (car b))))
+                     '(("t1" . "api-review-v2") ("t2" . "taken"))))
+      (should (equal (mapcar (lambda (request)
+                               (let ((params (nth 2 request)))
+                                 (list (alist-get 'pane_id params)
+                                       (alist-get 'source params)
+                                       (alist-get 'tokens params))))
+                             (funcall sent-as "pane.report_metadata"))
+                     '(("w1:p7" "herdr-agent"
+                        ((title . "API Review: v2") (branch_of . :null))))))
+      (should (equal (seq-uniq (mapcar (lambda (request) (file-truename (car request)))
+                                       sent))
+                     (list (file-truename server))))
+      (should-not (plist-get run :waited)))))
+
+(ert-deftest herdr-agent-repository-async-runs-git-without-waiting ()
+  (let* ((root (file-name-as-directory (make-temp-file "herdr-repository" t)))
+         (main (expand-file-name "main/" root))
+         (linked (expand-file-name "linked/" root))
+         (herdr--repository-roots (make-hash-table :test #'equal))
+         answers failed processes buffers)
+    (unwind-protect
+        (progn
+          (make-directory main)
+          (let ((default-directory main))
+            (dolist (arguments '(("init" "-q")
+                                 ("-c" "user.name=t" "-c" "user.email=t@t"
+                                  "commit" "-q" "--allow-empty" "-m" "init")
+                                 ("worktree" "add" "-q" "../linked")))
+              (should (eq 0 (apply #'call-process "git" nil nil nil arguments)))))
+          (setq processes (process-list)
+                buffers (buffer-list))
+          (let ((run (herdr-agent-tests--run-async
+                      #'ignore
+                      (lambda ()
+                        (dolist (directory (list linked root))
+                          (herdr-agent--repository-async
+                           directory
+                           (lambda (repository) (push (cons directory repository) answers))
+                           (lambda (error) (push error failed))))
+                        (should-not answers))
+                      (lambda () (= (length answers) 2)))))
+            (should (equal (sort (mapcar #'car answers) #'string<)
+                           (sort (list linked root) #'string<)))
+            (let ((repository (alist-get linked answers nil nil #'equal)))
+              (should (stringp repository))
+              (should (directory-name-p repository))
+              (should (equal (file-name-as-directory (file-truename repository))
+                             (file-name-as-directory (file-truename main)))))
+            (should (assoc root answers))
+            (should-not (alist-get root answers nil nil #'equal))
+            (should-not failed)
+            (should-not (plist-get run :waited))
+            (should-not (seq-filter #'process-live-p
+                                    (seq-difference (process-list) processes)))
+            (should-not (seq-filter #'buffer-live-p
+                                    (seq-difference (buffer-list) buffers)))))
+      (delete-directory root t))))

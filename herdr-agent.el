@@ -184,9 +184,12 @@ Return nil when KIND has no registered adapter."
 
 (defun herdr-agent--occupied-names (server-key)
   "Return agent names occupied on SERVER-KEY."
+  (herdr-agent--names-held server-key (alist-get 'agents (herdr-api-agent-list))))
+
+(defun herdr-agent--names-held (server-key agents)
+  "Return agent names occupied on SERVER-KEY, whose herdr reports AGENTS."
   (append
-   (delq nil (mapcar (lambda (agent) (alist-get 'name agent))
-                     (alist-get 'agents (herdr-api-agent-list))))
+   (delq nil (mapcar (lambda (agent) (alist-get 'name agent)) agents))
    (let (names)
      (maphash (lambda (key session)
                 (when (equal (car key) server-key)
@@ -195,26 +198,49 @@ Return nil when KIND has no registered adapter."
               herdr-agent--sessions)
      names)))
 
+(defun herdr-agent--checked-name (name)
+  "Return NAME, or \"agent\" when NAME is blank.
+Signal `user-error' when NAME is no valid Herdr agent name."
+  (cond ((herdr-agent--blank-name-p name) "agent")
+        ((herdr-agent--name-valid-p name) name)
+        (t (user-error "Invalid Herdr agent name: %s" name))))
+
+(defun herdr-agent--available-name-async (name server-key callback &optional errback)
+  "Call CALLBACK with an unused valid NAME for SERVER-KEY, without waiting.
+The name is the one `herdr-agent--available-name' returns.  ERRBACK is
+called with the error instead when NAME is invalid or herdr cannot be
+reached."
+  (condition-case checked
+      (herdr-agent--checked-name name)
+    (user-error (when errback (funcall errback checked)))
+    (:success
+     (herdr-agent-list-async
+      (lambda (agents)
+        (funcall callback
+                 (herdr-agent--free-name
+                  checked (herdr-agent--names-held server-key agents))))
+      errback server-key))))
+
 (defun herdr-agent--available-name (name server-key)
   "Return an unused valid NAME for SERVER-KEY."
-  (unless (or (herdr-agent--blank-name-p name)
-              (herdr-agent--name-valid-p name))
-    (user-error "Invalid Herdr agent name: %s" name))
-  (let* ((name (if (herdr-agent--blank-name-p name) "agent" name))
-         (occupied (herdr-agent--occupied-names server-key)))
-    (if (not (member name occupied))
-        name
-      (let ((suffix 2)
-            candidate)
-        (while (progn
-                 (setq candidate
-                       (format "%s-%d"
-                               (substring name 0 (min (length name)
-                                                      (- 32 (length (number-to-string suffix)) 1)))
-                               suffix))
-                 (setq suffix (1+ suffix))
-                 (member candidate occupied)))
-        candidate))))
+  (herdr-agent--free-name (herdr-agent--checked-name name)
+                          (herdr-agent--occupied-names server-key)))
+
+(defun herdr-agent--free-name (name occupied)
+  "Return NAME, or NAME with the first numeric suffix not in OCCUPIED."
+  (if (not (member name occupied))
+      name
+    (let ((suffix 2)
+          candidate)
+      (while (progn
+               (setq candidate
+                     (format "%s-%d"
+                             (substring name 0 (min (length name)
+                                                    (- 32 (length (number-to-string suffix)) 1)))
+                             suffix))
+               (setq suffix (1+ suffix))
+               (member candidate occupied)))
+      candidate)))
 
 ;;;; Naming
 
@@ -251,17 +277,22 @@ server and offered as `herdr-agent-title-function' shows it."
       (unless (string-empty-p slug) slug))))
 
 (defun herdr-agent--repository (directory)
-  "Return the directory holding DIRECTORY's shared git directory, or nil."
-  (when (and directory (file-directory-p directory))
-    (with-temp-buffer
-      (let ((default-directory (file-name-as-directory directory)))
-        (when (eq 0 (ignore-errors
-                      (process-file "git" nil '(t nil) nil "rev-parse"
-                                    "--path-format=absolute"
-                                    "--git-common-dir")))
-          (let ((git-dir (string-trim (buffer-string))))
-            (unless (string-empty-p git-dir)
-              (file-name-directory (directory-file-name git-dir)))))))))
+  "Return the directory holding DIRECTORY's shared git directory, or nil.
+That is `herdr-repository-root' of DIRECTORY as a directory name."
+  (when-let* ((root (herdr-repository-root directory)))
+    (file-name-as-directory root)))
+
+(defun herdr-agent--repository-async (directory callback &optional errback)
+  "Call CALLBACK with what `herdr-agent--repository' returns, without waiting.
+DIRECTORY is passed on as that function takes it.  The repository root
+is read through `herdr-repository-root-async', which runs git without
+waiting; a root git does not answer within `herdr-request-timeout'
+answers nil.  ERRBACK is called with the error instead when git cannot
+be started."
+  (herdr-repository-root-async
+   directory
+   (lambda (root) (funcall callback (and root (file-name-as-directory root))))
+   errback))
 
 (defun herdr-agent--project-slug (directory)
   "Return the slug of the repository DIRECTORY belongs to, or nil.
@@ -1655,6 +1686,16 @@ first directory."
   (herdr-agent--with-server (or server-key (herdr-server-key))
     (append (alist-get 'agents (herdr-api-agent-list)) nil)))
 
+(defun herdr-agent-list-async (callback &optional errback server-key)
+  "Call CALLBACK with the agents herdr reports on SERVER-KEY, without waiting.
+The agents are the ones `herdr-agent-list' returns.  ERRBACK is called
+with the error instead when herdr cannot be reached or refuses."
+  (herdr-agent--with-server (or server-key (herdr-server-key))
+    (herdr-request-async
+     "agent.list" nil
+     (lambda (result) (funcall callback (append (alist-get 'agents result) nil)))
+     errback)))
+
 (defun herdr-agent-switch (target)
   "Focus TARGET in herdr and show its terminal buffer."
   (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
@@ -1673,15 +1714,62 @@ first directory."
 (defconst herdr-agent-metadata-source "herdr-agent"
   "The source an agent's title is reported to herdr under.")
 
+(defun herdr-agent-rename-async (target title callback &optional errback)
+  "Rename TARGET to TITLE as `herdr-agent-rename' does, without waiting.
+CALLBACK is called with herdr's answer to the rename.  ERRBACK is
+called with the error instead when herdr cannot be reached or refuses."
+  (condition-case target-name
+      (cons (herdr-agent--rename-name-and-tokens title)
+            (herdr-agent--public-target target))
+    (user-error (when errback (funcall errback target-name)))
+    (:success
+     (pcase-let ((`((,name . ,tokens) ,server-key . ,terminal) target-name))
+       (herdr-agent--with-server server-key
+         (herdr-request-async
+          "agent.rename"
+          `((target . ,(herdr-agent--request-target server-key terminal))
+            (name . ,name))
+          (lambda (answer)
+            (herdr-agent--report-title-async server-key terminal tokens)
+            (funcall callback answer))
+          errback))))))
+
+(defun herdr-agent--report-title-async (server-key terminal tokens)
+  "Report TOKENS as the title tokens of TERMINAL on SERVER-KEY, without waiting.
+A report herdr does not take is dropped, as `herdr-agent-rename' drops
+it."
+  (let ((report
+         (lambda (pane)
+           (when pane
+             (herdr-agent--with-server server-key
+               (herdr-request-async
+                "pane.report_metadata"
+                `((pane_id . ,pane)
+                  (source . ,herdr-agent-metadata-source)
+                  (tokens . ,tokens))
+                #'ignore #'ignore))))))
+    (if-let* ((session (herdr-agent-find server-key terminal)))
+        (funcall report (herdr-agent-session-pane session))
+      (herdr-agent--with-server server-key
+        (herdr-request-async
+         "agent.get" `((target . ,(herdr-agent--request-target server-key terminal)))
+         (lambda (result)
+           (funcall report (alist-get 'pane_id (alist-get 'agent result))))
+         #'ignore)))))
+
 (defun herdr-agent-rename (target title)
   "Rename TARGET to TITLE, which herdr takes as its slug.
 TITLE goes to the pane's `title' token as typed, for
 `herdr-agent-entry-title' to show; a TITLE that is its own slug clears
-the token.  A renamed branch stops being one to `herdr-agent-branch-of'."
-  (let* ((name (or (herdr-agent-name-slug title)
-                   (user-error "No agent name in %S" title)))
-         (title (string-trim title)))
-    (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
+the token.  A renamed branch stops being one to `herdr-agent-branch-of'.
+Inside a `herdr-prefetch-rounds' run the rename goes out after the run
+through `herdr-agent-rename-async', and nil is returned."
+  (if herdr--request-recording
+      (herdr--after-run (list 'herdr-agent-rename target title)
+                        (lambda ()
+                          (herdr-agent-rename-async target title #'ignore #'ignore)))
+    (pcase-let* ((`(,name . ,tokens) (herdr-agent--rename-name-and-tokens title))
+                 (`(,server-key . ,terminal) (herdr-agent--public-target target)))
       (prog1 (herdr-agent--with-server server-key
                (herdr-agent--call-with-request-target
                 server-key terminal
@@ -1692,9 +1780,18 @@ the token.  A renamed branch stops being one to `herdr-agent-branch-of'."
            target
            (lambda (pane)
              (herdr-api-pane-report-metadata
-              pane herdr-agent-metadata-source
-              :tokens `((title . ,(if (equal name title) :null title))
-                        (branch_of . :null))))))))))
+              pane herdr-agent-metadata-source :tokens tokens))))))))
+
+(defun herdr-agent--rename-name-and-tokens (title)
+  "Return (NAME . TOKENS) for renaming an agent to TITLE.
+NAME is TITLE's slug.  TOKENS report the trimmed TITLE as the pane's
+`title' token, or clear it when TITLE is its own slug, and clear
+`branch_of'.  Signal `user-error' when TITLE has no slug."
+  (let ((name (or (herdr-agent-name-slug title)
+                  (user-error "No agent name in %S" title)))
+        (title (string-trim title)))
+    (cons name `((title . ,(if (equal name title) :null title))
+                 (branch_of . :null)))))
 
 (defun herdr-agent-branch-of (entry)
   "Return the title of the agent ENTRY was branched from, or nil.

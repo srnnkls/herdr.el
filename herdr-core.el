@@ -104,6 +104,12 @@ Bind this around calls that wait on the server, such as
 `herdr-api-agent-wait' or `herdr-api-pane-wait-for-output'."
   :type 'number)
 
+(defcustom herdr-discovery-rounds 4
+  "How many times `herdr-prefetch-rounds' reruns its function per server.
+Each rerun follows the answers to the lookups the run before recorded,
+so a server needs one for every step of discovery its readers take."
+  :type 'natnum)
+
 (define-error 'herdr-error "herdr error")
 (define-error 'herdr-api-error "herdr API error" 'herdr-error)
 
@@ -410,10 +416,48 @@ change sees it."
                                    (make-hash-table :test #'equal))))
      ,@body))
 
+(defvar herdr--request-recording nil
+  "The `herdr-prefetch-rounds' call whose run is in progress, or nil.
+Inside a run a lookup the call has no answer for is recorded and
+answered as unreachable, and a write is queued for after the run,
+instead of either being sent and waited on.")
+
+(defvar herdr--request-missed nil
+  "Set non-nil when a round answers a lookup its own answers lack.
+Bind it around a lookup to learn whether the answer is one to keep.")
+
 (defun herdr--read-method-p (method)
   "Return non-nil when METHOD only reads herdr's state."
   (or (member method '("ping" "session.snapshot"))
       (string-suffix-p ".list" method)))
+
+(defconst herdr--write-methods
+  '("agent.focus" "agent.prompt" "agent.rename" "agent.send_keys" "agent.start"
+    "agent.view.clear" "agent.view.set"
+    "client.window_title.clear" "client.window_title.set" "client_shell.surface.set"
+    "command.invoke" "events.subscribe" "integration.install" "integration.uninstall"
+    "layout.apply" "layout.set_split_ratio" "notification.show"
+    "pane.clear" "pane.clear_agent_authority" "pane.close" "pane.edit_scrollback"
+    "pane.focus" "pane.focus_direction" "pane.input.set" "pane.link.activate"
+    "pane.move" "pane.release_agent" "pane.rename" "pane.report_agent"
+    "pane.report_agent_session" "pane.report_metadata" "pane.resize" "pane.scroll"
+    "pane.send_input" "pane.send_keys" "pane.send_text" "pane.split" "pane.swap"
+    "pane.zoom"
+    "plugin.action.invoke" "plugin.disable" "plugin.enable" "plugin.link"
+    "plugin.pane.close" "plugin.pane.focus" "plugin.pane.open" "plugin.unlink"
+    "popup.close" "product_announcement.dismiss" "release_notes.dismiss"
+    "server.live_handoff" "server.reload_agent_manifests" "server.reload_config"
+    "server.ssh_agent.register" "server.stop"
+    "tab.close" "tab.create" "tab.focus" "tab.move" "tab.rename"
+    "workspace.close" "workspace.create" "workspace.focus" "workspace.move"
+    "workspace.move_block" "workspace.rename" "workspace.report_metadata"
+    "worktree.create" "worktree.open" "worktree.remove")
+  "The herdr methods herdr.el sends that change herdr's state.")
+
+(defun herdr--lookup-method-p (method)
+  "Return non-nil when a round records METHOD as a lookup, not a write.
+Every method but the `herdr--write-methods' is a lookup."
+  (not (member method herdr--write-methods)))
 
 (defun herdr-request (method &optional params timeout)
   "Send METHOD with PARAMS to herdr and return the result alist.
@@ -421,18 +465,23 @@ PARAMS is an alist with symbol keys.  TIMEOUT defaults to
 `herdr-request-timeout'.  Signals `herdr-api-error' when herdr
 answers with an error, and `herdr-error' when it cannot be reached.
 Inside `herdr-with-request-cache' a repeated read is answered from the
-cache."
-  (if (not herdr--request-cache)
-      (herdr--send-request method params timeout)
-    (if (not (herdr--read-method-p method))
-        (progn (clrhash herdr--request-cache)
-               (herdr--send-request method params timeout))
-      (let* ((key (list (herdr-socket-file) method params))
-             (cached (gethash key herdr--request-cache 'herdr--none)))
-        (if (eq cached 'herdr--none)
-            (puthash key (herdr--send-request method params timeout)
-                     herdr--request-cache)
-          cached)))))
+cache.  Inside a `herdr-prefetch-rounds' run nothing is sent: a lookup
+is answered from the round, and a write is queued and answered nil."
+  (cond
+   (herdr--request-recording
+    (herdr--round-request method params timeout))
+   ((not herdr--request-cache)
+    (herdr--send-request method params timeout))
+   ((not (herdr--read-method-p method))
+    (clrhash herdr--request-cache)
+    (herdr--send-request method params timeout))
+   (t
+    (let* ((key (list (herdr-socket-file) method params))
+           (cached (gethash key herdr--request-cache 'herdr--none)))
+      (if (eq cached 'herdr--none)
+          (puthash key (herdr--send-request method params timeout)
+                   herdr--request-cache)
+        cached)))))
 
 (defun herdr--close (proc)
   "Close the request connection PROC and its buffer."
@@ -521,6 +570,285 @@ even when sending a read signals, since a caller waits for it."
                                    (lambda (result) (funcall settle t result))
                                    (lambda (_error) (funcall settle nil nil)))
             (error (funcall settle nil nil))))))))
+
+(make-obsolete 'herdr-prefetch 'herdr-prefetch-rounds "0.1.0")
+
+(defvar herdr--repository-roots (make-hash-table :test #'equal)
+  "Repository root of each directory one was asked for.
+A directory does not change repository, and a dashboard asks once per
+row per refresh, which is a git subprocess each without this.")
+
+(defun herdr--repository-key (directory)
+  "Return DIRECTORY as a key of `herdr--repository-roots'.
+Return nil when DIRECTORY is not an accessible directory."
+  (when (and directory (file-accessible-directory-p directory))
+    (file-name-as-directory (expand-file-name directory))))
+
+(defun herdr--remember-repository-root (key common)
+  "Record and return the main checkout of the directory KEY.
+KEY is a `herdr--repository-key'; COMMON is the line git prints for
+`rev-parse --git-common-dir' there, or nil when it printed none.  The
+main checkout is the directory holding the common git directory."
+  (puthash key
+           (when common
+             (directory-file-name
+              (file-name-directory
+               (directory-file-name (expand-file-name common key)))))
+           herdr--repository-roots))
+
+(defun herdr-repository-root-async (directory callback &optional errback)
+  "Call CALLBACK with `herdr-repository-root' of DIRECTORY, without waiting.
+Git runs as an asynchronous process, and its answer is recorded where
+`herdr-repository-root' finds it.  A git that does not answer within
+`herdr-request-timeout' is killed and answers nil, recording nothing.
+ERRBACK is called with the error instead, as `condition-case' would see
+it, when git cannot be started."
+  (let* ((key (herdr--repository-key directory))
+         (cached (if key (gethash key herdr--repository-roots 'missing))))
+    (if (not (eq cached 'missing))
+        (funcall callback cached)
+      (let ((buffer (generate-new-buffer " *herdr-git*" t))
+            (default-directory key)
+            process timer done)
+        (condition-case err
+            (let ((finish
+                   (lambda (exited)
+                     (unless done
+                       (setq done t)
+                       (cancel-timer timer)
+                       (let ((line (when (and exited (eq 0 (process-exit-status process)))
+                                     (with-current-buffer buffer
+                                       (string-trim (buffer-string))))))
+                         (delete-process process)
+                         (kill-buffer buffer)
+                         (funcall callback
+                                  (when exited
+                                    (herdr--remember-repository-root
+                                     key (unless (member line '(nil "")) line)))))))))
+              (setq process (make-process
+                             :name "herdr-git"
+                             :buffer buffer
+                             :command '("git" "rev-parse" "--git-common-dir")
+                             :connection-type 'pipe
+                             :noquery t
+                             :file-handler t
+                             :sentinel (lambda (proc _event)
+                                         (unless (process-live-p proc)
+                                           (funcall finish t))))
+                    timer (run-with-timer herdr-request-timeout nil finish nil)))
+          (error
+           (kill-buffer buffer)
+           (when errback (funcall errback err))))))))
+
+(cl-defstruct (herdr--rounds (:constructor herdr--rounds-create)
+                             (:copier nil))
+  "One `herdr-prefetch-rounds' call."
+  function callback errback previous value
+  (state nil :documentation "nil between runs, `running', `again' when a
+batch settled during the run, or `done' once the call has settled.")
+  (answers (make-hash-table :test #'equal)
+           :documentation "Each lookup's answer, or (herdr--failed . ERROR).")
+  (in-flight (make-hash-table :test #'equal)
+             :documentation "Each lookup out, mapped to (SERVER . FOLLOWERS):
+FOLLOWERS are later calls' settle functions waiting on the same answer.")
+  (outstanding (make-hash-table :test #'equal)
+               :documentation "Lookups of each server's batch still out.")
+  (batches (make-hash-table :test #'equal)
+           :documentation "Batches sent to each server.")
+  (queued (make-hash-table :test #'equal)
+          :documentation "Keys of the work already queued for after a run.")
+  (misses nil :documentation "(KEY SERVER FETCH) of each lookup the run lacked.")
+  (after nil :documentation "Work queued during the run, newest first."))
+
+(defun herdr-prefetch-rounds (function callback &optional errback previous)
+  "Run FUNCTION in rounds that fetch what it misses, without waiting.
+FUNCTION is called with no arguments under a recording request cache:
+a lookup it makes is answered from the round's answers, and one they
+lack is recorded and answered as unreachable; a write is queued and
+sent after the run.  The recorded lookups are fetched per server, and
+FUNCTION runs again as each server's answers settle, at most
+`herdr-discovery-rounds' times per server.  CALLBACK is called with
+FUNCTION's last value once every server has settled or used up its
+rounds.  When a run of FUNCTION signals, ERRBACK is called with the
+error instead, as `condition-case' would see it, and no further run
+follows: the call settles exactly once, through one or the other.
+A lookup that failed is not asked again within the call.  PREVIOUS,
+the handle an earlier call returned, and the calls it still follows
+answer a lookup this call has out; a lookup PREVIOUS still has out is
+followed instead of sent again.  Return this call's handle."
+  (let ((rounds (herdr--rounds-create :function function :callback callback
+                                      :errback errback :previous previous)))
+    (herdr--round-run rounds)
+    rounds))
+
+(defun herdr--round-sendable-p (rounds server)
+  "Return non-nil when ROUNDS can still send SERVER a batch.
+The running-session list, SERVER `sessions', is fetched outside the
+per-server budget; the git roots, SERVER `roots', have a budget of
+their own."
+  (and (not (eq (herdr--rounds-state rounds) 'done))
+       (or (eq server 'sessions)
+           (< (gethash server (herdr--rounds-batches rounds) 0)
+              herdr-discovery-rounds))))
+
+(defun herdr--round-lookup (key server fetch)
+  "Answer the lookup KEY in the run in progress, recording it when missing.
+SERVER is the server KEY is asked of, `sessions' for the running-
+session list, or `roots' for a git root.  FETCH is called with a
+callback and an errback to fetch the answer.  A lookup that failed
+signals its error again.  A missing one that is out, or can still be
+sent, is answered from the previous call when that holds an answer;
+otherwise it signals `herdr-error' as an unreachable herdr does."
+  (let* ((rounds herdr--request-recording)
+         (answer (gethash key (herdr--rounds-answers rounds) 'herdr--none)))
+    (pcase answer
+      (`(herdr--failed . ,error) (signal (car error) (cdr error)))
+      ('herdr--none
+       (setq herdr--request-missed t)
+       (let* ((out (gethash key (herdr--rounds-in-flight rounds)))
+              (pending (or out (herdr--round-sendable-p rounds server)))
+              (earlier (if pending
+                           (herdr--round-earlier-answer rounds key)
+                         'herdr--none)))
+         (unless (or out (assoc key (herdr--rounds-misses rounds)))
+           (push (list key server fetch) (herdr--rounds-misses rounds)))
+         (if (eq earlier 'herdr--none)
+             (signal 'herdr-error (list "herdr has not answered yet"))
+           earlier)))
+      (_ answer))))
+
+(defun herdr--round-earlier-answer (rounds key)
+  "Return the answer to KEY the calls before ROUNDS got, or `herdr--none'.
+The latest call holding an answer that did not fail gives it."
+  (let ((previous (herdr--rounds-previous rounds))
+        (answer 'herdr--none))
+    (while (and previous (eq answer 'herdr--none))
+      (setq answer (gethash key (herdr--rounds-answers previous) 'herdr--none))
+      (when (eq (car-safe answer) 'herdr--failed)
+        (setq answer 'herdr--none))
+      (setq previous (herdr--rounds-previous previous)))
+    answer))
+
+(defun herdr--round-request (method params timeout)
+  "Answer METHOD with PARAMS in the run in progress, as `herdr-request' would.
+A lookup goes through `herdr--round-lookup'; any other method is a
+write, sent with TIMEOUT once the run is over and answered nil."
+  (let* ((socket (herdr-socket-file))
+         (key (list socket method params))
+         (send (lambda (callback errback)
+                 (let ((herdr-socket-path socket))
+                   (herdr-request-async method params callback errback timeout)))))
+    (if (herdr--lookup-method-p method)
+        (herdr--round-lookup key socket send)
+      (herdr--after-run key (lambda () (funcall send #'ignore #'ignore))))))
+
+(defun herdr--after-run (key function)
+  "Call FUNCTION once the run in progress is over, and return nil.
+Work queued under an equal KEY earlier in the same call is not queued
+again.  Once the call has settled FUNCTION is called at once."
+  (let ((rounds herdr--request-recording))
+    (unless (gethash key (herdr--rounds-queued rounds))
+      (puthash key t (herdr--rounds-queued rounds))
+      (if (eq (herdr--rounds-state rounds) 'done)
+          (funcall function)
+        (push function (herdr--rounds-after rounds))))
+    nil))
+
+(defun herdr--round-run (rounds)
+  "Run ROUNDS' function, send what it queued and lacked, and settle when due.
+A run asked for while one is in progress follows it."
+  (pcase (herdr--rounds-state rounds)
+    ((or 'running 'again) (setf (herdr--rounds-state rounds) 'again))
+    ('done nil)
+    (_
+     (let (failure)
+       (while (progn
+                (setf (herdr--rounds-state rounds) 'running
+                      (herdr--rounds-misses rounds) nil
+                      (herdr--rounds-after rounds) nil)
+                (condition-case error
+                    (progn
+                      (setf (herdr--rounds-value rounds)
+                            (let ((herdr--request-recording rounds)
+                                  (herdr--request-missed nil))
+                              (funcall (herdr--rounds-function rounds))))
+                      (mapc #'funcall (reverse (herdr--rounds-after rounds)))
+                      (herdr--round-send rounds))
+                  (error (setq failure error)))
+                (and (not failure) (eq (herdr--rounds-state rounds) 'again))))
+       (cond
+        (failure
+         (herdr--round-finish rounds)
+         (when (herdr--rounds-errback rounds)
+           (funcall (herdr--rounds-errback rounds) failure)))
+        ((zerop (hash-table-count (herdr--rounds-in-flight rounds)))
+         (herdr--round-finish rounds)
+         (funcall (herdr--rounds-callback rounds) (herdr--rounds-value rounds)))
+        (t (setf (herdr--rounds-state rounds) nil)))))))
+
+(defun herdr--round-finish (rounds)
+  "Mark ROUNDS settled, letting go of the call it followed."
+  (setf (herdr--rounds-state rounds) 'done
+        (herdr--rounds-previous rounds) nil))
+
+(defun herdr--round-send (rounds)
+  "Fetch the lookups ROUNDS' last run lacked, one batch per idle server.
+The running-session list goes out first, and every server waits for it."
+  (let* ((misses (reverse (herdr--rounds-misses rounds)))
+         (sessions (cl-remove-if-not (lambda (miss) (eq (nth 1 miss) 'sessions)) misses)))
+    (if (or sessions (< 0 (gethash 'sessions (herdr--rounds-outstanding rounds) 0)))
+        (herdr--round-send-batch rounds 'sessions sessions)
+      (dolist (server (delete-dups (mapcar #'cadr misses)))
+        (when (and (zerop (gethash server (herdr--rounds-outstanding rounds) 0))
+                   (herdr--round-sendable-p rounds server))
+          (puthash server (1+ (gethash server (herdr--rounds-batches rounds) 0))
+                   (herdr--rounds-batches rounds))
+          (herdr--round-send-batch
+           rounds server
+           (cl-remove-if-not (lambda (miss) (equal (nth 1 miss) server)) misses)))))))
+
+(defun herdr--round-send-batch (rounds server misses)
+  "Fetch MISSES for ROUNDS as SERVER's batch.
+A lookup the previous call still has out is not sent again: this call
+follows that call's answer."
+  (let ((previous (herdr--rounds-previous rounds)))
+    (puthash server (+ (length misses) (gethash server (herdr--rounds-outstanding rounds) 0))
+             (herdr--rounds-outstanding rounds))
+    (dolist (miss misses)
+      (puthash (car miss) (list server) (herdr--rounds-in-flight rounds)))
+    (pcase-dolist (`(,key ,_server ,fetch) misses)
+      (let ((settle (lambda (failure answer)
+                      (herdr--round-settle rounds key server failure answer))))
+        (if-let* ((out (and previous
+                            (gethash key (herdr--rounds-in-flight previous)))))
+            (setcdr out (cons settle (cdr out)))
+          (condition-case error
+              (funcall fetch
+                       (lambda (answer) (funcall settle nil answer))
+                       (lambda (error) (funcall settle error nil)))
+            (error (funcall settle error nil))))))))
+
+(defun herdr--round-settle (rounds key server failure answer)
+  "Record ANSWER to KEY in ROUNDS, or FAILURE, and pass it on to followers.
+Run ROUNDS again once SERVER's batch is all in.  A follower that signals
+holds up neither the other followers nor that run: the first such error
+is signaled again once they are done."
+  (when-let* ((out (gethash key (herdr--rounds-in-flight rounds))))
+    (remhash key (herdr--rounds-in-flight rounds))
+    (puthash key (if failure (cons 'herdr--failed failure) answer)
+             (herdr--rounds-answers rounds))
+    (let ((batch-in (zerop (puthash server
+                                    (1- (gethash server (herdr--rounds-outstanding rounds)))
+                                    (herdr--rounds-outstanding rounds))))
+          (follower-error nil))
+      (dolist (follow (reverse (cdr out)))
+        (condition-case error
+            (funcall follow failure answer)
+          (error (unless follower-error (setq follower-error error)))))
+      (when batch-in
+        (herdr--round-run rounds))
+      (when follower-error
+        (signal (car follower-error) (cdr follower-error))))))
 
 (defun herdr--send-request (method params timeout)
   "Send METHOD with PARAMS to herdr and return its result within TIMEOUT."

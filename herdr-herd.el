@@ -166,6 +166,32 @@ SESSION keeps only the agents on that herdr session."
                                 (herdr-herd--session-label session)))))
               (herdr-entries-in-scope)))
 
+(defun herdr-herd-live-agents-async (callback &optional errback session)
+  "Call CALLBACK with what `herdr-herd-live-agents' returns, without waiting.
+SESSION is passed on as that function takes it.  Every session is read
+at once, and CALLBACK gets the entries of the sessions that answered,
+in the same order, once the last session has settled.  ERRBACK is
+called with the error instead when no session answered, or with the
+error `herdr-prefetch-rounds' hands its own errback when reading the
+sessions signals.  The reads run in rounds of `herdr-prefetch-rounds',
+outside any dashboard's scope, and keep no agent names."
+  (herdr-prefetch-rounds
+   (lambda ()
+     (let* ((answered nil)
+            (failure nil)
+            (herdr--keep-names nil)
+            (herdr--session-read-functions
+             (list (lambda (_session error)
+                     (if error (setq failure error) (setq answered t))))))
+       (list (with-temp-buffer (herdr-herd-live-agents session))
+             answered failure)))
+   (pcase-lambda (`(,entries ,answered ,failure))
+     (cond
+      (answered (funcall callback entries))
+      (errback (funcall errback failure))))
+   errback)
+  nil)
+
 (defun herdr-herd--session-label (session)
   "Return the name SESSION goes under, the shared one included."
   (or (herdr-session-name session) "shared"))

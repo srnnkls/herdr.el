@@ -380,28 +380,26 @@ asked of git, so a dashboard can afford it once per row."
          ((string-prefix-p "ref: " line) (substring line (length "ref: ")))
          ((string-match-p "\\`[0-9a-f]\\{40,\\}\\'" line) (substring line 0 7)))))))
 
-(defvar herdr--repository-roots (make-hash-table :test #'equal)
-  "Repository root of each directory one was asked for.
-A directory does not change repository, and a dashboard asks once per
-row per refresh, which is a git subprocess each without this.")
-
 (defun herdr-repository-root (directory)
   "Return the main checkout of the repository DIRECTORY belongs to, or nil.
 A linked worktree answers with the checkout it was made from, so every
 checkout of one repository is one project - which is what an editor
-holding a workspace per repository already means by the word."
-  (when (and directory (file-accessible-directory-p directory))
-    (let* ((key (file-name-as-directory (expand-file-name directory)))
-           (cached (gethash key herdr--repository-roots 'missing)))
-      (if (not (eq cached 'missing))
-          cached
-        (puthash key
-                 (when-let* ((common (herdr--git-line
-                                      directory "rev-parse" "--git-common-dir")))
-                   (directory-file-name
-                    (file-name-directory
-                     (directory-file-name (expand-file-name common key)))))
-                 herdr--repository-roots)))))
+holding a workspace per repository already means by the word.  Inside a
+`herdr-prefetch-rounds' run a root not known yet is nil, and git is
+asked for it without waiting."
+  (when-let* ((key (herdr--repository-key directory)))
+    (let ((cached (gethash key herdr--repository-roots 'missing)))
+      (cond
+       ((not (eq cached 'missing)) cached)
+       (herdr--request-recording
+        (condition-case nil
+            (herdr--round-lookup (list 'herdr-repository-root key) 'roots
+                                 (lambda (callback errback)
+                                   (herdr-repository-root-async key callback errback)))
+          (error nil)))
+       (t
+        (herdr--remember-repository-root
+         key (herdr--git-line directory "rev-parse" "--git-common-dir")))))))
 
 (defun herdr-directory-project (directory)
   "Return the name of the project DIRECTORY belongs to.
@@ -1616,6 +1614,14 @@ plain annotation stands in."
 Entries are alists; `kind' names the group they appear under and
 `buffer' points at the Emacs buffer showing them, when one exists.")
 
+(defvar herdr--keep-names t
+  "Non-nil when `herdr-agent-sessions' keeps the names its agents go by.")
+
+(defvar herdr--session-read-functions nil
+  "Functions called with SESSION and ERROR once each session has been read.
+ERROR is nil when SESSION answered, and the error it failed with when
+`herdr--session-entries' skipped it.")
+
 (defvar herdr-entries-in-scope-function #'herdr-sessions
   "Function answering with the entries a command reads a target from.
 A dashboard binds this to the entries it shows, so a command reading a
@@ -1647,13 +1653,14 @@ Each carries `pane_label', the manual label of the pane it occupies."
                                                               labels)))
                                     agent))
                           (herdr-agents))))
-    (if (fboundp 'herdr-agent-keep-names)
+    (if (and herdr--keep-names (fboundp 'herdr-agent-keep-names))
         (herdr-agent-keep-names entries)
       entries)))
 
 (defun herdr--session-entries ()
   "Return the entries of every session in `herdr-all-sessions'.
-Sessions whose server does not answer are skipped rather than started."
+A session whose read fails is skipped whole rather than started, and
+`herdr--session-read-functions' learn how each read went."
   (apply #'append
          (mapcar
           (lambda (session)
@@ -1661,16 +1668,20 @@ Sessions whose server does not answer are skipped rather than started."
                                          herdr-socket-path
                                        nil))
                   (herdr-session (or session herdr-session)))
-              (when (herdr-available-p)
-                (let ((entries (apply #'append (mapcar #'funcall herdr-session-functions))))
-                  (mapcar (lambda (entry)
-                            (let ((entry (copy-alist entry)))
-                              (if (assq 'server_key entry)
-                                  (when (null (alist-get 'server_key entry))
-                                    (setf (alist-get 'server_key entry) (herdr-server-key)))
-                                (setf (alist-get 'server_key entry) (herdr-server-key)))
-                              entry))
-                          entries)))))
+              (condition-case error
+                  (let ((entries (apply #'append (mapcar #'funcall herdr-session-functions))))
+                    (run-hook-with-args 'herdr--session-read-functions session nil)
+                    (mapcar (lambda (entry)
+                              (let ((entry (copy-alist entry)))
+                                (if (assq 'server_key entry)
+                                    (when (null (alist-get 'server_key entry))
+                                      (setf (alist-get 'server_key entry) (herdr-server-key)))
+                                  (setf (alist-get 'server_key entry) (herdr-server-key)))
+                                entry))
+                            entries))
+                (herdr-error
+                 (run-hook-with-args 'herdr--session-read-functions session error)
+                 nil))))
           (herdr-all-sessions))))
 
 (defun herdr-sessions ()
@@ -1995,20 +2006,83 @@ Signals `herdr-error' with herdr's own message when it refuses."
             (list (format "herdr executable not found: %s" herdr-executable))))
   (with-temp-buffer
     (let ((status (apply #'call-process herdr-executable nil '(t nil) nil
-                         "session" (append args '("--json"))))
-          (output (string-trim (buffer-string))))
-      (let ((result (and (string-prefix-p "{" output) (herdr--decode output))))
-        (when-let* ((err (alist-get 'error result)))
-          (signal 'herdr-error (list (alist-get 'message err))))
-        (unless (eq status 0)
-          (signal 'herdr-error
-                  (list (format "herdr session %s failed: %s"
-                                (car args) (if (string-empty-p output) status output)))))
-        result))))
+                         "session" (append args '("--json")))))
+      (herdr--session-cli-result args status (string-trim (buffer-string))))))
+
+(defun herdr--session-cli-result (args status output)
+  "Return OUTPUT of `herdr session ARGS --json', which exited with STATUS, parsed.
+Signals `herdr-error' with herdr's own message when it refused."
+  (let ((result (and (string-prefix-p "{" output) (herdr--decode output))))
+    (when-let* ((err (alist-get 'error result)))
+      (signal 'herdr-error (list (alist-get 'message err))))
+    (unless (eq status 0)
+      (signal 'herdr-error
+              (list (format "herdr session %s failed: %s"
+                            (car args) (if (string-empty-p output) status output)))))
+    result))
+
+(defun herdr--session-cli-async (args callback errback)
+  "Run `herdr session ARGS --json' without waiting for it.
+CALLBACK is called with what it prints, parsed.  ERRBACK is called with
+the error instead, as `condition-case' would see it, when herdr cannot
+be run, refuses, or has not finished within `herdr-request-timeout'.
+The process, its stderr pipe and their buffers go on every outcome."
+  (if (not (executable-find herdr-executable))
+      (funcall errback (list 'herdr-error (format "herdr executable not found: %s"
+                                                  herdr-executable)))
+    (let ((buffer (generate-new-buffer " *herdr-session*" t))
+          (errors (generate-new-buffer " *herdr-session-errors*" t))
+          process timer done)
+      (let ((finish
+             (lambda (exited)
+               (unless done
+                 (setq done t)
+                 (when timer (cancel-timer timer))
+                 (let ((status (and exited (process-exit-status process)))
+                       (output (with-current-buffer buffer
+                                 (string-trim (buffer-string)))))
+                   (delete-process process)
+                   (when-let* ((pipe (get-buffer-process errors)))
+                     (delete-process pipe))
+                   (kill-buffer buffer)
+                   (kill-buffer errors)
+                   (if (not exited)
+                       (funcall errback '(herdr-error "Timed out waiting for herdr session"))
+                     (condition-case result
+                         (herdr--session-cli-result args status output)
+                       (error (funcall errback result))
+                       (:success (funcall callback result)))))))))
+        (condition-case err
+            (setq process (make-process
+                           :name "herdr-session"
+                           :buffer buffer
+                           :stderr errors
+                           :command (append (list herdr-executable "session")
+                                            args '("--json"))
+                           :connection-type 'pipe
+                           :noquery t
+                           :sentinel (lambda (proc _event)
+                                       (unless (process-live-p proc)
+                                         (funcall finish t))))
+                  timer (run-with-timer herdr-request-timeout nil finish nil))
+          (error
+           (when-let* ((pipe (get-buffer-process errors)))
+             (delete-process pipe))
+           (kill-buffer buffer)
+           (kill-buffer errors)
+           (funcall errback err)))))))
 
 (defun herdr-session-list ()
-  "Return the sessions herdr keeps, running or stopped, as alists."
-  (alist-get 'sessions (herdr--session-cli "list")))
+  "Return the sessions herdr keeps, running or stopped, as alists.
+Inside a `herdr-prefetch-rounds' run the list is a lookup of the round,
+fetched without waiting."
+  (alist-get 'sessions
+             (if herdr--request-recording
+                 (herdr--round-lookup '(herdr-session-list) 'sessions
+                                      (lambda (callback errback)
+                                        (herdr--session-cli-async
+                                         '("list") callback errback)))
+               (herdr--session-cli "list"))))
 
 (defun herdr--session-record (name records)
   "Return the record among RECORDS for the session NAME designates, or nil."
