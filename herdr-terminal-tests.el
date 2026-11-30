@@ -4,6 +4,7 @@
 (require 'cl-lib)
 (require 'herdr-terminal)
 (defvar ghostel--input-mode)
+(defvar ghostel--pre-readonly-mode)
 
 (defmacro herdr-terminal-tests--as (mode &rest body)
   "Run BODY in a buffer answering as MODE, shown in a window."

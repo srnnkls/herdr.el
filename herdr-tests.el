@@ -22,6 +22,7 @@
 (defvar ghostel-exit-functions)
 (defvar ghostel--term)
 (defvar ghostel-ignore-cursor-change)
+(defvar ghostel--focus-state)
 
 (defun herdr-tests--start-server (handler)
   "Start a fake herdr API server answering with HANDLER.
