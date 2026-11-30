@@ -37,28 +37,11 @@
   '("herdr*-tests.el")
   "File spec for ERT suites excluded from the package files.")
 
-(script "test"
-        (let* ((default-directory (file-name-directory load-file-name))
-               (files (eask-expand-file-specs herdr-test-file-spec)))
-          (unless files
-            (error "No test file matches %S under %s"
-                   herdr-test-file-spec default-directory))
-          (let ((quoted (mapcar #'shell-quote-argument files)))
-            (mapconcat #'identity
-                       (list "sh bin/herdr-herd-tests.sh"
-                             "eask compile --clean"
-                             (mapconcat #'identity
-                                        (append '("eask compile" "--clean") quoted)
-                                        " ")
-                             (mapconcat #'identity
-                                        (cons "eask test ert" quoted)
-                                        " "))
-                       " && "))))
+(load (expand-file-name ".loqui/elisp/strict.el"
+                        (file-name-directory load-file-name))
+      nil t)
 
-(add-hook 'eask-before-compile-hook
-          (lambda ()
-            (setq byte-compile-error-on-warn t)))
+(script "test" (loqui-eask-command "eask test ert" herdr-test-file-spec))
 
-;; The imperative-mood heuristic older checkdoc runs reads a verb later in
-;; the first sentence as its opening one; Emacs 31 turned it off by default.
-(setq checkdoc-verb-check-experimental-flag nil)
+(script "compile-tests"
+        (loqui-eask-command "eask compile --clean --strict" herdr-test-file-spec))
