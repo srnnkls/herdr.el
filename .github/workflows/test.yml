@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  gate:
     name: ${{ matrix.os }} / Emacs ${{ matrix.emacs-version }}
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.experimental }}
@@ -24,15 +24,13 @@ jobs:
             experimental: true
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: jcs090218/setup-emacs@master
         with:
           version: ${{ matrix.emacs-version }}
 
-      - uses: emacs-eask/setup-eask@master
-        with:
-          version: snapshot
+      - uses: jdx/mise-action@v5
 
       - name: Install dependencies
         run: |
@@ -40,20 +38,4 @@ jobs:
           # Eask counts the built-in transient as installed whatever its version.
           eask install --force transient
 
-      - name: Compile
-        run: eask compile
-
-      - name: Compile tests
-        run: eask compile herdr-tests.el herdr-agent-tests.el herdr-transient-tests.el herdr-status-tests.el --clean
-
-      - name: Test
-        run: eask run script test
-
-      - name: Lint
-        run: |
-          eask lint checkdoc --strict
-          eask lint declare --strict
-          eask lint package --strict
-          eask lint indent --strict
-          eask lint regexps --strict
-          eask lint keywords --strict
+      - run: mise run loqui:check
