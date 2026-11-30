@@ -2379,7 +2379,11 @@ Emacs releases the attachment first and the two go together."
 
 (ert-deftest herdr-status-n-offers-the-worktrees-of-the-repository ()
   (let* ((repo (file-name-as-directory (file-truename (make-temp-file "herdr-repo" t))))
-         (tree (concat repo ".worktrees/wt/")))
+         (tree (concat repo ".worktrees/wt/"))
+         ;; A git hook exports GIT_DIR, which would point these git
+         ;; calls at the repository running the hook.
+         (process-environment (seq-remove (lambda (entry) (string-prefix-p "GIT_" entry))
+                                          process-environment)))
     (unwind-protect
         (let ((default-directory repo))
           (call-process "git" nil nil nil "init" "-q")
