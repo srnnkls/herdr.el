@@ -1,30 +1,25 @@
-amends "package://github.com/jdx/hk/releases/download/v2.0.1/hk@2.0.1#/Config.pkl"
+amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"
+import ".loqui/hk/gate.pkl"
+import ".loqui/hk/elisp.pkl"
 
-local elisp_lint = new Step {
-  glob = List("herdr*.el")
-  exclude = List("herdr*-tests.el")
-  check = "eask lint checkdoc --strict {{files}} && eask lint declare --strict {{files}} && eask lint indent --strict {{files}} && eask lint regexps --strict {{files}} && eask lint keywords --strict && eask lint package --strict"
-}
+local elispGlob = List("**/*.el", "Eask")
 
-hooks {
-  ["pre-commit"] {
-    steps {
-      ["elisp-lint"] = elisp_lint
+hooks = (gate.standard(
+  new Mapping<String, Step> {
+    ...elisp.fast
+    ["elisp-compile-tests"] {
+      glob = elispGlob
+      check = "eask run script compile-tests"
     }
-  }
-  ["check"] {
-    steps {
-      ["elisp-lint"] = elisp_lint
+  },
+  new Mapping<String, Step> {
+    ...elisp.heavy
+    ["herd-test"] {
+      glob = List("bin/herdr-herd", "bin/herdr-herd-tests.sh")
+      check = "sh bin/herdr-herd-tests.sh"
     }
-  }
-  ["post-checkout"] {
-    env {
-      ["MISE_CONFIG_DIR"] = "{{ root }}"
-    }
-    steps {
-      ["worktreeinclude"] {
-        check = "git worktreeinclude apply --quiet"
-      }
-    }
-  }
+  },
+  new Mapping<String, Step> { ...elisp.fixers }
+)) {
+  ...gate.postCheckout
 }

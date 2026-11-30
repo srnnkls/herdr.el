@@ -1,10 +1,6 @@
-[tools]
-hk = "2.0.1"
-
 [tasks.test]
-description = "Run every suite"
-run = ["eask run script test", "eask clean elc"]
+description = "Run the herd helper's tests and the ERT suites"
+run = ["sh bin/herdr-herd-tests.sh", "eask run script test"]
 
-[tasks.check]
-description = "Compile, lint and test"
-run = ["eask run script test", "eask clean elc", "hk check"]
+[tasks.loqui]
+file = "git::https://github.com/srnnkls/loqui.git//bin/loqui?ref=main"

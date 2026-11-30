@@ -22,6 +22,7 @@
 (defvar ghostel-exit-functions)
 (defvar ghostel--term)
 (defvar ghostel-ignore-cursor-change)
+(defvar ghostel--focus-state)
 
 (defun herdr-tests--start-server (handler)
   "Start a fake herdr API server answering with HANDLER.
@@ -418,7 +419,11 @@ alist.  Returns the socket path."
 (ert-deftest herdr-default-buffer-name-names-pane-worktree-and-branch ()
   (let* ((root (make-temp-file "herdr-name" t))
          (repo (expand-file-name "app" root))
-         (worktree (expand-file-name "app-wt" root)))
+         (worktree (expand-file-name "app-wt" root))
+         ;; A git hook exports GIT_DIR, which would point these git
+         ;; calls at the repository running the hook.
+         (process-environment (seq-remove (lambda (entry) (string-prefix-p "GIT_" entry))
+                                          process-environment)))
     (make-directory repo)
     (unwind-protect
         (let ((default-directory repo))
@@ -628,7 +633,11 @@ alist.  Returns the socket path."
   (let* ((root (file-truename (make-temp-file "herdr-repository" t)))
          (main (expand-file-name "main" root))
          (worktree (expand-file-name "side" root))
-         (herdr--repository-roots (make-hash-table :test #'equal)))
+         (herdr--repository-roots (make-hash-table :test #'equal))
+         ;; A git hook exports GIT_DIR, which would point these git
+         ;; calls at the repository running the hook.
+         (process-environment (seq-remove (lambda (entry) (string-prefix-p "GIT_" entry))
+                                          process-environment)))
     (unwind-protect
         (progn
           (make-directory main)

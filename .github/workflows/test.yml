@@ -2,15 +2,21 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  gate:
     name: ${{ matrix.os }} / Emacs ${{ matrix.emacs-version }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
@@ -24,15 +30,13 @@ jobs:
             experimental: true
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: jcs090218/setup-emacs@master
+      - uses: jcs090218/setup-emacs@ffd830bca5865932d99c3d179263d8b0ebdd00c0 # v3
         with:
           version: ${{ matrix.emacs-version }}
 
-      - uses: emacs-eask/setup-eask@master
-        with:
-          version: snapshot
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
 
       - name: Install dependencies
         run: |
@@ -40,20 +44,4 @@ jobs:
           # Eask counts the built-in transient as installed whatever its version.
           eask install --force transient
 
-      - name: Compile
-        run: eask compile
-
-      - name: Compile tests
-        run: eask compile herdr-tests.el herdr-agent-tests.el herdr-transient-tests.el herdr-status-tests.el --clean
-
-      - name: Test
-        run: eask run script test
-
-      - name: Lint
-        run: |
-          eask lint checkdoc --strict
-          eask lint declare --strict
-          eask lint package --strict
-          eask lint indent --strict
-          eask lint regexps --strict
-          eask lint keywords --strict
+      - run: mise run loqui:check

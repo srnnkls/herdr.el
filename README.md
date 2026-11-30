@@ -133,14 +133,15 @@ Each of these is optional, and herdr.el runs without any of them.
 ## Development
 
 ```sh
+mise install                    # tools, and git hooks through hk
 eask install-deps --dev
-mise run test                   # compile and run every suite, plus the herd helper
-mise run check                  # the same, then the lints
+mise run loqui:check            # every check: compile, lint, ERT, the herd helper
+mise run test                   # the herd helper's tests and the ERT suites
 ```
 
-CI runs the suites on Ubuntu and macOS with Emacs 29.1, 30.1 and 31.1, plus a soft-failing Emacs
-snapshot, and runs Eask's `checkdoc`, `declare`, `package`, `indent`, `regexps` and `keywords`
-lints with `--strict`.
+`hk.pkl` holds the checks, on top of the [loqui](https://github.com/srnnkls/loqui) Emacs Lisp
+blueprint. A commit runs the fast ones, a push runs all of them, and CI runs `mise run loqui:check`
+on Ubuntu and macOS with Emacs 29.1, 30.1 and 31.1, plus a soft-failing Emacs snapshot.
 
 Where the code lives:
 
