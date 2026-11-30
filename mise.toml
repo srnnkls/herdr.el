@@ -3,4 +3,4 @@ description = "Run the herd helper's tests and the ERT suites"
 run = ["sh bin/herdr-herd-tests.sh", "eask run script test"]
 
 [tasks.loqui]
-file = "git::https://github.com/srnnkls/loqui.git//bin/loqui?ref=5ff3928ce414ec42aef90f5cb76af7ef5f0eed9c"
+file = "git::https://github.com/srnnkls/loqui.git//bin/loqui?ref=main"
