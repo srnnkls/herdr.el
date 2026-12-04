@@ -1153,6 +1153,13 @@ runs there, as `herdr-claim-buffer' takes it.  Returns the buffer."
 
 ;;;; Yielding the size
 
+(defun herdr--shown-p (buffer)
+  "Non-nil when a window on a visible frame of any terminal shows BUFFER.
+`get-buffer-window' with `visible' looks only at the selected frame's
+terminal, so a GUI frame and a tty client's frame would hide each other."
+  (seq-some (lambda (window) (eq (frame-visible-p (window-frame window)) t))
+            (get-buffer-window-list buffer nil t)))
+
 (defun herdr--yield-sync (&rest _)
   "Tell every attachment through `herdr-yield' whether Emacs shows it.
 One a window shows while an Emacs frame has focus keeps Emacs's size;
@@ -1163,7 +1170,7 @@ the rest hand it to whichever other client looks at their tab."
       (when-let* ((state (buffer-local-value 'herdr--yield buffer))
                   (process (get-buffer-process buffer))
                   ((process-live-p process)))
-        (let ((wanted (if (and focused (get-buffer-window buffer 'visible))
+        (let ((wanted (if (and focused (herdr--shown-p buffer))
                           'shown
                         'hidden)))
           (unless (eq state wanted)
