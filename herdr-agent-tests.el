@@ -2961,7 +2961,7 @@ functions scheduled, and `refusals', how many renames herdr turns down."
           (with-temp-file (expand-file-name "plain.jsonl" folder)
             (insert "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"caveat\"}}\n"
                     "{\"type\":\"user\",\"message\":{\"content\":\"<command-name>/model</command-name>\"}}\n"
-                    "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[herdr message m1 from w1:p1]\\nfix\\n  the "
+                    "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"<hc from=\\\"t1 w1\\\">\\nfix\\n  the "
                     home "/x build\"}]}}\n"
                     "{\"type\":\"user\",\"message\":{\"content\":\"later\"}}\n"))
           (with-temp-file (expand-file-name "command.jsonl" folder)
@@ -4030,7 +4030,7 @@ A nil SCREEN stands for a session this Emacs holds no terminal for."
           (with-temp-file file
             (dolist (line '("{\"display\":\"fix the parser\",\"project\":\"/work/app\"}"
                             "{\"display\":\"elsewhere\",\"project\":\"/work/other\"}"
-                            "{\"display\":\"[herdr message msg_01 from w1:p1 (claude, ~/work/app)]\\nlook\",\"project\":\"/work/app\"}"
+                            "{\"display\":\"<hc from=\\\"t1 review\\\">\\nlook</hc>\",\"project\":\"/work/app\"}"
                             "{\"display\":\"see [Pasted text #1 +2 lines]\",\"pastedContents\":{\"1\":{\"id\":1,\"type\":\"text\",\"content\":\"a\\nb\"}},\"project\":\"/work/app\"}"
                             "{\"display\":\"fix the parser\",\"project\":\"/work/app\"}"
                             "{\"display\":\"in the worktree\",\"project\":\"/work/app-wt\"}"))

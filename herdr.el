@@ -133,21 +133,75 @@ and friends."
 
 ;;;; Snapshot helpers
 
+(defun herdr-terminals ()
+  "Return the live herdr-core terminals."
+  (alist-get 'terminals (herdr-api-terminal-list)))
+
+(defun herdr--terminal-agent-name (terminal)
+  "Return the program TERMINAL runs, as its status or argv names it."
+  (or (alist-get 'app (alist-get 'status terminal))
+      (when-let* ((program (car (alist-get 'argv terminal))))
+        (file-name-nondirectory program))))
+
+(defun herdr--terminal-entry (terminal)
+  "Return herdr-core TERMINAL as a herdr agent entry.
+A terminal stands for its own pane and tab; its `ws' label names the
+workspace it belongs to."
+  (let* ((address (alist-get 'address terminal))
+         (status (alist-get 'status terminal))
+         (labels (alist-get 'labels terminal))
+         (title (alist-get 'title terminal))
+         (agent (herdr--terminal-agent-name terminal)))
+    `((terminal_id . ,address)
+      (pane_id . ,address)
+      (tab_id . ,address)
+      (workspace_id . ,(alist-get 'ws labels))
+      (name . ,(alist-get 'name terminal))
+      (agent . ,agent)
+      (display_agent . ,agent)
+      (title . ,(alist-get 'title status))
+      (terminal_title . ,title)
+      (terminal_title_stripped . ,title)
+      (agent_status . ,(or (alist-get 'state status) "unknown"))
+      (interactive_ready . ,(and status t))
+      (state_change_seq . ,(alist-get 'turn terminal))
+      (revision . ,(or (alist-get 'status_ms terminal) 0))
+      (tokens . ,labels)
+      (cwd . ,(alist-get 'cwd terminal))
+      (foreground_cwd . ,(alist-get 'cwd (alist-get 'foreground terminal))))))
+
+(defun herdr--terminal-agent-p (terminal)
+  "Return non-nil when TERMINAL runs an agent: one reporting its status."
+  (or (alist-get 'status terminal) (alist-get 'template terminal)))
+
 (defun herdr-agents ()
-  "Return the list of herdr agents."
-  (alist-get 'agents (herdr-api-agent-list)))
+  "Return the herdr-core terminals running agents, as agent entries."
+  (mapcar #'herdr--terminal-entry
+          (cl-remove-if-not #'herdr--terminal-agent-p (herdr-terminals))))
+
+(defun herdr-agent-get (target)
+  "Return the agent entry of the herdr-core terminal TARGET."
+  (herdr--terminal-entry (herdr-api-terminal-get target)))
 
 (defun herdr-panes ()
-  "Return the list of herdr panes."
-  (alist-get 'panes (herdr-api-pane-list)))
+  "Return every herdr-core terminal as a pane entry."
+  (mapcar #'herdr--terminal-entry (herdr-terminals)))
 
 (defun herdr-tabs ()
-  "Return the list of herdr tabs."
-  (alist-get 'tabs (herdr-api-tab-list)))
+  "Return every herdr-core terminal as a tab entry."
+  (herdr-panes))
 
 (defun herdr-workspaces ()
-  "Return the list of herdr workspaces."
-  (alist-get 'workspaces (herdr-api-workspace-list)))
+  "Return the workspaces the herdr-core terminals' `ws' labels name."
+  (let (counts)
+    (dolist (pane (herdr-panes))
+      (when-let* ((workspace (alist-get 'workspace_id pane)))
+        (cl-incf (alist-get workspace counts 0 nil #'equal))))
+    (mapcar (lambda (count)
+              `((workspace_id . ,(car count))
+                (label . ,(car count))
+                (pane_count . ,(cdr count))))
+            (nreverse counts))))
 
 (defun herdr-snapshot ()
   "Return the full herdr session snapshot."

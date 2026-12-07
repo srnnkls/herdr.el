@@ -184,7 +184,7 @@ Return nil when KIND has no registered adapter."
 
 (defun herdr-agent--occupied-names (server-key)
   "Return agent names occupied on SERVER-KEY."
-  (herdr-agent--names-held server-key (alist-get 'agents (herdr-api-agent-list))))
+  (herdr-agent--names-held server-key (herdr-agents)))
 
 (defun herdr-agent--names-held (server-key agents)
   "Return agent names occupied on SERVER-KEY, whose herdr reports AGENTS."
@@ -657,7 +657,7 @@ events from replacing whatever terminal is on screen."
 (defun herdr-agent--fresh-agent (server-key terminal-id)
   "Return TERMINAL-ID's fresh agent record on SERVER-KEY."
   (herdr-agent--with-server server-key
-    (cl-find terminal-id (alist-get 'agents (herdr-api-agent-list))
+    (cl-find terminal-id (herdr-agents)
              :key (lambda (agent) (alist-get 'terminal_id agent)) :test #'equal)))
 
 (defun herdr-agent--call-with-request-target (server-key terminal-id function)
@@ -665,7 +665,7 @@ events from replacing whatever terminal is on screen."
   (condition-case err
       (funcall function (herdr-agent--request-target server-key terminal-id))
     (herdr-api-error
-     (if (equal (nth 1 err) "agent_not_found")
+     (if (equal (nth 1 err) "not_found")
          (if-let* ((agent (herdr-agent--fresh-agent server-key terminal-id)))
              (let ((session (herdr-agent-find server-key terminal-id))
                    (last-error err)
@@ -701,13 +701,10 @@ events from replacing whatever terminal is on screen."
         (signal 'herdr-error (list "agent did not become interactive-ready")))
       (setq agent
             (condition-case err
-                (or (alist-get 'agent
-                               (herdr-agent--call-with-request-target
-                                server-key terminal #'herdr-api-agent-get))
-                    (signal 'herdr-error
-                            (list "agent.get did not return an agent")))
+                (herdr-agent--call-with-request-target
+                 server-key terminal #'herdr-agent-get)
               (herdr-api-error
-               (if (equal (cadr err) "agent_not_found")
+               (if (equal (cadr err) "not_found")
                    agent
                  (signal (car err) (cdr err))))))
       (unless (herdr-agent--interactive-ready-p agent)
@@ -1141,8 +1138,7 @@ server kept them.")
 
 (defun herdr-agent--index-panes (server-key)
   "Index every pane SERVER-KEY reports."
-  (dolist (pane (alist-get 'panes (herdr-agent--with-server server-key
-                                    (herdr-api-pane-list))))
+  (dolist (pane (herdr-agent--with-server server-key (herdr-panes)))
     (herdr-agent--index-pane server-key pane)))
 
 (defun herdr-agent--server-panes (server-key)
@@ -1201,8 +1197,7 @@ Gives up after `herdr-handoff-timeout' seconds."
 PANES is an alist of pane to terminal; a pane answering with another
 terminal now is one a live handoff renumbered."
   (condition-case err
-      (let ((current (alist-get 'panes (herdr-agent--with-server server-key
-                                         (herdr-api-pane-list))))
+      (let ((current (herdr-agent--with-server server-key (herdr-panes)))
             renames)
         (dolist (pane current)
           (let ((old (cdr (assoc (alist-get 'pane_id pane) panes)))
@@ -1463,7 +1458,7 @@ turn carries no prompt."
                                 content)))
               (text (string-trim
                      (replace-regexp-in-string
-                      "\\`\\[herdr message [^]]*\\]" "" text))))
+                      "\\`<hc\\(?: [^>]*\\)?>\\|</hc>\\'" "" text))))
     (cond
      ((string-match "<command-name>\\([^<]*\\)</command-name>" text)
       (let ((command (match-string 1 text)))
@@ -1684,7 +1679,7 @@ first directory."
 (defun herdr-agent-list (&optional server-key)
   "Return the agents reported by herdr on SERVER-KEY."
   (herdr-agent--with-server (or server-key (herdr-server-key))
-    (append (alist-get 'agents (herdr-api-agent-list)) nil)))
+    (append (herdr-agents) nil)))
 
 (defun herdr-agent-list-async (callback &optional errback server-key)
   "Call CALLBACK with the agents herdr reports on SERVER-KEY, without waiting.
@@ -1707,7 +1702,7 @@ with the error instead when herdr cannot be reached or refuses."
              (herdr-api-agent-focus request-target)
              (if-let* ((buffer (herdr-terminal-buffer terminal server-key)))
                  (herdr-display-buffer buffer)
-               (when-let* ((agent (alist-get 'agent (herdr-api-agent-get request-target))))
+               (when-let* ((agent (herdr-agent-get request-target)))
                  (herdr-attach-entry (cons (cons 'server_key server-key) agent)))))))
       (herdr--record-session-target (cons server-key terminal)))))
 
@@ -1820,7 +1815,7 @@ It goes by `herdr-agent-branch-title' and answers PARENT to
       (herdr-agent--call-with-request-target
        server-key terminal
        (lambda (request-target)
-         (let ((status (alist-get 'agent (herdr-api-agent-get request-target))))
+         (let ((status (herdr-agent-get request-target)))
            (append status
                    (when-let* ((session (herdr-agent-find server-key terminal)))
                      (herdr-agent--run-adapter session :status)))))))))
@@ -1834,7 +1829,7 @@ It goes by `herdr-agent-branch-title' and answers PARENT to
       (herdr-agent--call-with-request-target
        server-key terminal
        (lambda (request-target)
-         (when-let* ((agent (alist-get 'agent (herdr-api-agent-get request-target)))
+         (when-let* ((agent (herdr-agent-get request-target))
                      (pane-id (alist-get 'pane_id agent)))
            (herdr-api-pane-close pane-id)))))))
 
@@ -1863,8 +1858,7 @@ It goes by `herdr-agent-branch-title' and answers PARENT to
                   (if-let* ((session (herdr-agent-find server-key terminal)))
                       (herdr-agent-session-pane session)
                     (alist-get 'pane_id
-                               (alist-get 'agent
-                                          (herdr-api-agent-get request-target))))))))))
+                               (herdr-agent-get request-target)))))))))
 
 (defun herdr-agent-paste (target text)
   "Paste TEXT into TARGET's pane through `pane.send_input'.
@@ -3296,9 +3290,9 @@ the pane runs on."
   :type '(alist :key-type string :value-type file)
   :group 'herdr-agent)
 
-(defcustom herdr-agent-history-ignore "\\`\\[herdr message "
+(defcustom herdr-agent-history-ignore "\\`<hc[ >]"
   "What a prompt in a harness's history that was not typed starts with.
-A message herdr delivered to the agent opens with such a header."
+A message herdr-core delivered to the agent opens with such a tag."
   :type 'regexp
   :group 'herdr-agent)
 

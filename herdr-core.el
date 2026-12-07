@@ -377,6 +377,10 @@ Pass `:false' or `:null' to send those JSON values explicitly."
                             (params . ,params)))
           "\n"))
 
+(defun herdr--error-code (error)
+  "Return the code of the API ERROR: its stable `data.kind', else `code'."
+  (or (alist-get 'kind (alist-get 'data error)) (alist-get 'code error)))
+
 (defun herdr--decode (line)
   "Return the parsed herdr response LINE."
   (json-parse-string line :object-type 'alist :array-type 'list
@@ -528,7 +532,7 @@ seconds, by default `herdr-request-timeout'."
                (response
                 (if-let* ((error (alist-get 'error response)))
                     (funcall finish errback
-                             (list 'herdr-api-error (alist-get 'code error)
+                             (list 'herdr-api-error (herdr--error-code error)
                                    (alist-get 'message error)))
                   (funcall finish callback (alist-get 'result response))))))))
         (set-process-sentinel
@@ -862,7 +866,7 @@ is signaled again once they are done."
                            (herdr--read-line proc (or timeout herdr-request-timeout)))))
             (when-let* ((err (alist-get 'error response)))
               (signal 'herdr-api-error
-                      (list (alist-get 'code err) (alist-get 'message err))))
+                      (list (herdr--error-code err) (alist-get 'message err))))
             (alist-get 'result response)))
       (herdr--close proc))))
 
