@@ -1636,17 +1636,8 @@ and the blank lines that survive keep the paragraphs apart."
   (when-let* ((pane (alist-get 'pane_id entry)))
     (condition-case nil
         (herdr-with-session (alist-get 'session entry)
-          (let ((result (if (alist-get 'agent entry)
-                            (herdr-api-agent-read
-                             "recent" pane
-                             :lines herdr-status-preview-read-lines
-                             :strip-ansi t)
-                          (herdr-api-pane-read
-                           pane "recent_unwrapped"
-                           :lines herdr-status-preview-read-lines
-                           :strip-ansi t))))
-            (herdr-status--preview-lines
-             (alist-get 'text (alist-get 'read result)))))
+          (herdr-status--preview-lines
+           (herdr-pane-text pane herdr-status-preview-read-lines)))
       (error nil))))
 
 (defun herdr-status--preview (entry)

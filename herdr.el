@@ -67,18 +67,6 @@ another client holds it."
   :type 'boolean
   :group 'herdr)
 
-(defcustom herdr-raw-attach nil
-  "Whether terminals attach through `bin/herdr-raw'.
-The attachment then receives the pane's own output and the history
-herdr keeps, instead of rendered frames, so the terminal buffer holds
-that history and scrolls it locally.  It also gives up and takes back
-the size as `bin/herdr-yield' does.  It needs `python3' and a herdr
-server whose control stream offers pane geometry, geometry release and
-output resume; against any other server the attachment runs
-`herdr-executable' as before."
-  :type 'boolean
-  :group 'herdr)
-
 (defcustom herdr-buffer-name-format "*herdr %k: %p %w %b*"
   "Format of the name `herdr-default-buffer-name' gives a terminal buffer.
 %k is what runs there, `agent' or `pane'; %p the pane's id; %w the
@@ -287,18 +275,12 @@ none.  The reply carries `root_pane' and `tab'."
            (signal (car err) (cdr err))))))))
 
 (defun herdr-pane-run (pane-id command)
-  "Type COMMAND into PANE-ID and press Enter in one input.
-This is what `herdr pane run' does."
-  (herdr-api-pane-send-input pane-id :text command :keys ["enter"]))
+  "Paste COMMAND into PANE-ID and press Enter."
+  (herdr-api-terminal-send pane-id command))
 
-(defun herdr-pane-text (pane-id &optional source lines)
-  "Return terminal output of PANE-ID.
-SOURCE is one of `visible' (default), `recent', `recent_unwrapped'
-or `detection'.  LINES limits how many lines are returned."
-  (alist-get 'text
-             (alist-get 'read
-                        (herdr-api-pane-read pane-id (symbol-name (or source 'visible))
-                                             :lines lines))))
+(defun herdr-pane-text (pane-id &optional lines)
+  "Return the screen of PANE-ID as text, under LINES lines of history."
+  (alist-get 'text (herdr-api-terminal-read pane-id :lines lines)))
 
 ;;;; Attaching terminals
 
@@ -312,64 +294,16 @@ or `detection'.  LINES limits how many lines are returned."
                        (list "no terminal backend: install ghostel, vterm or eat"))))
     herdr-terminal-backend))
 
-(defun herdr--raw-program ()
-  "Return the path of `bin/herdr-raw' when it can run, or nil."
-  (when-let* ((library (locate-library "herdr"))
-              (script (expand-file-name "bin/herdr-raw" (file-name-directory library)))
-              ((file-executable-p script)))
-    script))
+(defcustom herdr-attach-history 10000
+  "Lines of a terminal's history an attachment shows above its screen."
+  :type 'natnum
+  :group 'herdr)
 
-(defconst herdr--raw-features '("pane_geometry" "geometry_release" "output_resume")
-  "Control stream features `bin/herdr-raw' needs from the server.")
-
-(defun herdr--raw-herdr ()
-  "Return the herdr `bin/herdr-raw' runs.
-It is the herdr `bin/herdr-yield' stands in for, or `herdr-executable'."
-  (if (equal (file-name-nondirectory herdr-executable) "herdr-yield")
-      (or (getenv "HERDR_YIELD_BIN") "herdr")
-    herdr-executable))
-
-(defun herdr--raw-client-p (program)
-  "Return non-nil when PROGRAM has the `control' command `bin/herdr-raw' runs.
-A herdr without it prints its general usage for `control --help'."
-  (with-temp-buffer
-    (and (ignore-errors
-           (let ((default-directory temporary-file-directory))
-             (eql 0 (call-process program nil t nil "control" "--help"))))
-         (progn (goto-char (point-min))
-                (search-forward "Usage: herdr control" nil t)))))
-
-(defun herdr--raw-supported-p (session)
-  "Return non-nil when `bin/herdr-raw' can attach on SESSION.
-SESSION's server offers the control features it needs, and the herdr
-it runs has the `control' command to reach them; it falls back to
-`herdr-executable' otherwise."
-  (and (condition-case nil
-           (herdr-with-session session
-             (let ((features (alist-get 'control_features
-                                        (alist-get 'capabilities (herdr-api-ping)))))
-               (seq-every-p (lambda (feature) (member feature features))
-                            herdr--raw-features)))
-         (herdr-error nil))
-       (herdr--raw-client-p (herdr--raw-herdr))))
-
-(defun herdr--raw-environment ()
-  "Return the environment entries `bin/herdr-raw' runs herdr by.
-It runs `herdr--raw-herdr', and falls back to `herdr-executable'."
-  (list (concat "HERDR_RAW_HERDR=" (herdr--raw-herdr))
-        (concat "HERDR_RAW_FALLBACK=" herdr-executable)))
-
-(defun herdr-attach-command (terminal-id &optional takeover session)
-  "Return the command attaching TERMINAL-ID with TAKEOVER on SESSION.
-SESSION defaults to `herdr-session'.  With `herdr-raw-attach' the
-command runs `bin/herdr-raw' when the server supports it."
-  (let ((program (or (and herdr-raw-attach
-                          (herdr--raw-supported-p session)
-                          (herdr--raw-program))
-                     herdr-executable)))
-    `(,program "--session" ,(or (herdr-session-name session) "default")
-               "terminal" "attach" ,terminal-id
-               ,@(when takeover '("--takeover")))))
+(defun herdr-attach-command (terminal-id &optional _takeover _session)
+  "Return the command attaching TERMINAL-ID.
+The session it runs on comes from `HC_SESSION' in the environment."
+  `(,herdr-executable "attach" "--history" ,(number-to-string herdr-attach-history)
+                      ,terminal-id))
 
 (defun herdr--terminal-exec (buffer program args)
   "Run PROGRAM with ARGS inside BUFFER and return the buffer used."
@@ -544,11 +478,6 @@ fallback."
 One of `shown', `hidden' and `unknown'; nil for any other attachment.")
 (put 'herdr--yield 'permanent-local t)
 
-(defvar-local herdr--raw nil
-  "Non-nil when this attachment runs through `bin/herdr-raw'.
-Its buffer then holds the terminal's history itself.")
-(put 'herdr--raw 'permanent-local t)
-
 (defvar-local herdr-terminal-id nil
   "Id of the herdr terminal this buffer shows.")
 (put 'herdr-terminal-id 'permanent-local t)
@@ -693,183 +622,6 @@ focus-in still goes through."
     nil))
 
 (advice-add 'ghostel--focus-event :around #'herdr--ghostel-focus-event)
-
-(defcustom herdr-scroll-read-only t
-  "Whether a read-only Ghostel attachment scrolls the history herdr keeps.
-An attachment's buffer holds only its terminal's screen; what scrolled
-off it stays with herdr, which the wheel reaches while keys go to the
-terminal.  Non-nil sends the wheel, the scroll commands, line motion and
-a mouse drag past the buffer's edge there in `ghostel-emacs-mode' too.
-An attachment through `herdr-raw-attach' holds the history itself and
-scrolls it as any buffer does."
-  :type 'boolean
-  :group 'herdr)
-
-(declare-function ghostel--mouse-event "ext:ghostel-module" (term action button row col mods))
-(defvar ghostel--input-mode)
-(defvar mouse-scroll-delay)
-
-(defcustom herdr-wheel-lines 3
-  "Lines herdr scrolls a terminal for one wheel step.
-Set it to herdr's `mouse_scroll_lines'."
-  :type 'natnum
-  :group 'herdr)
-
-(defun herdr--scroll-history-p ()
-  "Return non-nil when scrolling this buffer scrolls herdr's history."
-  (and herdr-scroll-read-only
-       herdr-terminal-id
-       (not herdr--raw)
-       (derived-mode-p 'ghostel-mode)
-       (eq (bound-and-true-p ghostel--input-mode) 'emacs)
-       (bound-and-true-p ghostel--term)))
-
-(defun herdr--scroll-history (lines)
-  "Scroll herdr's history of this buffer's terminal LINES lines back.
-Negative LINES scroll forward, toward the live screen.  Returns non-nil
-when the terminal took the wheel steps doing so."
-  (let ((sent nil))
-    (dotimes (_ (ceiling (abs lines) herdr-wheel-lines) sent)
-      (when (ghostel--mouse-event ghostel--term 0 (if (> lines 0) 4 5) 0 0 0)
-        (setq sent t)))))
-
-(defun herdr--page-lines (arg)
-  "Return the lines `scroll-up' scrolls for ARG."
-  (pcase arg
-    ('nil (max 1 (- (window-body-height) next-screen-context-lines)))
-    ('- (- (herdr--page-lines nil)))
-    (_ (prefix-numeric-value arg))))
-
-(defun herdr--ghostel-scroll-event (function event button)
-  "Call FUNCTION with EVENT and BUTTON, or scroll herdr's history instead.
-Ghostel forwards the wheel only while keys reach the terminal."
-  (or (funcall function event button)
-      (and (herdr--scroll-history-p)
-           (herdr--scroll-history
-            (if (eq button 4) herdr-wheel-lines (- herdr-wheel-lines))))))
-
-(defun herdr--scroll-up (function &optional arg)
-  "Call FUNCTION with ARG, or scroll herdr's history forward instead."
-  (unless (and (herdr--scroll-history-p)
-               (herdr--scroll-history (- (herdr--page-lines arg))))
-    (funcall function arg)))
-
-(defun herdr--scroll-down (function &optional arg)
-  "Call FUNCTION with ARG, or scroll herdr's history back instead."
-  (unless (and (herdr--scroll-history-p)
-               (herdr--scroll-history (herdr--page-lines arg)))
-    (funcall function arg)))
-
-(defun herdr--half-page-lines (count)
-  "Return the lines evil's half-page scroll moves for COUNT."
-  (if (and count (> count 0)) count (max 1 (/ (window-body-height) 2))))
-
-(defun herdr--evil-scroll-up (function &optional count)
-  "Call FUNCTION with COUNT, or scroll herdr's history back half a page."
-  (unless (and (herdr--scroll-history-p)
-               (herdr--scroll-history (herdr--half-page-lines count)))
-    (funcall function count)))
-
-(defun herdr--evil-scroll-down (function &optional count)
-  "Call FUNCTION with COUNT, or scroll herdr's history forward half a page."
-  (unless (and (herdr--scroll-history-p)
-               (herdr--scroll-history (- (herdr--half-page-lines count))))
-    (funcall function count)))
-
-(defun herdr--last-row ()
-  "Return the line number of the screen's last row.
-The newline ending that row opens no row of its own."
-  (save-excursion
-    (goto-char (point-max))
-    (when (and (bolp) (not (bobp)))
-      (forward-line -1))
-    (line-number-at-pos)))
-
-(defun herdr--scroll-history-to (end)
-  "Scroll herdr's history of this buffer's terminal to END, `top' or `bottom'.
-Returns non-nil when herdr did."
-  (condition-case nil
-      (herdr-with-session herdr-terminal-session
-        (when-let* ((pane (seq-find (lambda (pane)
-                                      (equal (alist-get 'terminal_id pane)
-                                             herdr-terminal-id))
-                                    (herdr-panes))))
-          (herdr-api-pane-scroll
-           (if (eq end 'top)
-               (or (alist-get 'max_offset_from_bottom (alist-get 'scroll pane)) 0)
-             0)
-           (alist-get 'pane_id pane))
-          t))
-    (herdr-error nil)))
-
-(defun herdr--beginning-of-buffer (function &rest args)
-  "Call FUNCTION with ARGS after scrolling herdr's history to its top."
-  (when (herdr--scroll-history-p)
-    (herdr--scroll-history-to 'top))
-  (apply function args))
-
-(defun herdr--end-of-buffer (function &rest args)
-  "Call FUNCTION with ARGS after scrolling herdr's history to its bottom.
-Point stops on the screen's last row."
-  (if (not (herdr--scroll-history-p))
-      (apply function args)
-    (herdr--scroll-history-to 'bottom)
-    (apply function args)
-    (goto-char (point-min))
-    (forward-line (1- (herdr--last-row)))))
-
-(defun herdr--evil-goto-line (function &optional count &rest args)
-  "Call FUNCTION with COUNT and ARGS, scrolling herdr's history to its bottom.
-Point stops on the screen's last row."
-  (if (or count (not (herdr--scroll-history-p)))
-      (apply function count args)
-    (herdr--scroll-history-to 'bottom)
-    (apply function count args)
-    (goto-char (point-min))
-    (forward-line (1- (herdr--last-row)))))
-
-(defun herdr--evil-goto-first-line (function &optional count &rest args)
-  "Call FUNCTION with COUNT and ARGS, scrolling herdr's history to its top."
-  (when (and (null count) (herdr--scroll-history-p))
-    (herdr--scroll-history-to 'top))
-  (apply function count args))
-
-(defun herdr--line-move (function arg &rest args)
-  "Call FUNCTION with ARG and ARGS, scrolling herdr's history past an edge.
-Point moves as far as the screen goes, and the lines beyond it scroll
-the history under it."
-  (if (not (herdr--scroll-history-p))
-      (apply function arg args)
-    (let* ((target (+ (line-number-at-pos) arg))
-           (last (herdr--last-row))
-           (past (cond ((< target 1) (- 1 target))
-                       ((> target last) (- last target))
-                       (t 0))))
-      (unless (= arg (- past))
-        (apply function (+ arg past) args))
-      (unless (or (zerop past) (herdr--scroll-history past))
-        (signal (if (> past 0) 'beginning-of-buffer 'end-of-buffer) nil)))))
-
-(defun herdr--mouse-scroll (function window jump &rest args)
-  "Call FUNCTION with WINDOW, JUMP and ARGS, or scroll herdr's history.
-A drag past WINDOW's edge scrolls until new input arrives."
-  (if (with-current-buffer (window-buffer window) (herdr--scroll-history-p))
-      (with-current-buffer (window-buffer window)
-        (while (and (herdr--scroll-history (- jump))
-                    (sit-for mouse-scroll-delay))))
-    (apply function window jump args)))
-
-(advice-add 'ghostel--forward-scroll-event :around #'herdr--ghostel-scroll-event)
-(advice-add 'scroll-up :around #'herdr--scroll-up)
-(advice-add 'scroll-down :around #'herdr--scroll-down)
-(advice-add 'evil-scroll-up :around #'herdr--evil-scroll-up)
-(advice-add 'evil-scroll-down :around #'herdr--evil-scroll-down)
-(advice-add 'line-move :around #'herdr--line-move)
-(advice-add 'beginning-of-buffer :around #'herdr--beginning-of-buffer)
-(advice-add 'end-of-buffer :around #'herdr--end-of-buffer)
-(advice-add 'evil-goto-first-line :around #'herdr--evil-goto-first-line)
-(advice-add 'evil-goto-line :around #'herdr--evil-goto-line)
-(advice-add 'mouse-scroll-subr :around #'herdr--mouse-scroll)
 
 (defcustom herdr-pinned-agents '("claude")
   "Agents whose attachment never scrolls past the terminal's last row.
@@ -1188,8 +940,8 @@ runs there, as `herdr-claim-buffer' takes it.  Returns the buffer."
                      (or label terminal-id)
                      (abbreviate-file-name directory)))))
       (let ((process-environment
-             (append (and (string-suffix-p "herdr-raw" (car command))
-                          (herdr--raw-environment))
+             (append (and (herdr-session-name session)
+                          (list (concat "HC_SESSION=" (herdr-session-name session))))
                      (and start
                           (list (concat "HERDR_YIELD_START="
                                         (if (eq start 'shown) "show" "hide"))))
@@ -1197,7 +949,6 @@ runs there, as `herdr-claim-buffer' takes it.  Returns the buffer."
         (setq buffer (herdr--terminal-exec buffer (car command) (cdr command))))
       (with-current-buffer buffer
         (setq herdr--buffer-name (buffer-name))
-        (setq herdr--raw (string-suffix-p "herdr-raw" (car command)))
         (setq herdr--yield start))
       (herdr-claim-buffer buffer terminal-id session agent)
       (when display (herdr-display-buffer buffer))

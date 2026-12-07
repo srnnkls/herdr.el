@@ -27,8 +27,8 @@
   :group 'external
   :prefix "herdr-")
 
-(defcustom herdr-executable "herdr"
-  "Name of, or path to, the herdr executable."
+(defcustom herdr-executable "hc"
+  "Name of, or path to, the herdr-core executable."
   :type 'string)
 
 (defcustom herdr-socket-path nil

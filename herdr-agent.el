@@ -1841,11 +1841,18 @@ It goes by `herdr-agent-branch-title' and answers PARENT to
         (when-let* ((pane-id (alist-get 'pane_id agent)))
           (herdr-api-pane-close pane-id))))))
 
+(defun herdr-agent--held-buffer (target)
+  "Return the buffer this Emacs shows TARGET's terminal in.
+Signals `herdr-error' when none does: raw input reaches a terminal only
+through a viewer."
+  (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
+    (or (herdr-terminal-buffer terminal server-key)
+        (signal 'herdr-error
+                (list (format "%s is not shown in Emacs" terminal))))))
+
 (defun herdr-agent-send-text (target text)
-  "Send TEXT directly to TARGET's pane."
-  (let ((session (herdr-agent-resolve-session target)))
-    (herdr-agent--with-server (herdr-agent-session-server session)
-      (herdr-api-pane-send-text (herdr-agent-session-pane session) text))))
+  "Send TEXT directly to TARGET's terminal as typed input."
+  (herdr-terminal-send text (herdr-agent--held-buffer target)))
 
 (defun herdr-agent--with-pane (target function)
   "Call FUNCTION with the pane TARGET's agent runs in, on TARGET's server."
@@ -1861,12 +1868,8 @@ It goes by `herdr-agent-branch-title' and answers PARENT to
                                (herdr-agent-get request-target)))))))))
 
 (defun herdr-agent-paste (target text)
-  "Paste TEXT into TARGET's pane through `pane.send_input'.
-TEXT is passed unchanged, without an added submit key.  Bracketed-paste
-protection depends on the receiving terminal's mode; without it, newlines
-may submit input."
-  (herdr-agent--with-pane
-   target (lambda (pane) (herdr-api-pane-send-input pane :text text))))
+  "Paste TEXT into TARGET's terminal, without submitting it."
+  (herdr-terminal-paste text (herdr-agent--held-buffer target)))
 
 (defun herdr-agent-run (target text)
   "Type TEXT into TARGET's pane and submit it, as `herdr-pane-run' does."
@@ -1879,18 +1882,16 @@ may submit input."
       (herdr-agent--call-with-request-target
        server-key terminal
        (lambda (request-target)
-         (alist-get 'text
-                    (alist-get 'read
-                               (herdr-api-agent-read
-                                "visible" request-target :strip-ansi t))))))))
+         (alist-get 'text (herdr-api-terminal-read request-target)))))))
 
 (defcustom herdr-agent-preserve-draft t
   "Whether a draft in an agent's prompt survives a message sent to it.
-A message goes out through the daemon, which appends it to whatever the
-prompt already holds.  A terminal this Emacs holds and shows can be
-driven directly instead: what is in the prompt is read, cleared, and put
-back after the message, so a half-written line is not sent along with
-it.  Every other session takes the message the way it always did."
+A message goes out through herdr-core, which holds it while a person
+types but then pastes it after whatever the prompt holds.  A terminal
+this Emacs holds and shows can be driven directly instead: what is in
+the prompt is read, cleared, and put back after the message, so a
+half-written line is not sent along with it.  Every other session takes
+the message through herdr-core."
   :type 'boolean
   :group 'herdr)
 
@@ -2032,7 +2033,7 @@ across the message when `herdr-agent-preserve-draft' allows it."
               (herdr-agent--call-with-request-target
                server-key terminal
                (lambda (request-target)
-                 (herdr-api-agent-prompt request-target text)))))
+                 (herdr-api-terminal-send request-target text)))))
       (herdr--record-session-target (cons server-key terminal)))))
 
 (defvar herdr-send-context-functions nil
@@ -2965,15 +2966,15 @@ Without a binding, read an agent and bind it to the current project."
   (herdr-agent-send-keys target '("enter")))
 
 (defun herdr-agent-send-keys (target keys)
-  "Send KEYS, a list of key names, to TARGET through herdr's agent API.
-Unlike `herdr-agent-prompt' this drives the pane directly, so it reaches
-an agent that is blocked waiting on interactive input."
+  "Press KEYS, a list of key names, in TARGET's terminal.
+Unlike `herdr-agent-prompt' this reaches an agent that is blocked waiting
+on interactive input."
   (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
     (herdr-agent--with-server server-key
       (herdr-agent--call-with-request-target
        server-key terminal
        (lambda (request-target)
-         (herdr-api-agent-send-keys (vconcat keys) request-target))))))
+         (herdr-api-terminal-keys request-target keys))))))
 
 (defcustom herdr-agent-key-delay 0.05
   "Seconds `herdr-agent-type-keys' waits after each key.
