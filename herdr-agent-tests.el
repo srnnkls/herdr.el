@@ -3209,6 +3209,15 @@ functions scheduled, and `refusals', how many renames herdr turns down."
     (should (string-prefix-p "@elsewhere/notes.md:1-3\n"
                              (herdr-message--quote-selection "/srv/")))))
 
+(ert-deftest herdr-message-quote-quotes-text-as-a-selection ()
+  (should (equal (herdr-message-quote "(defun f ()\n  x)\n" "src/f.el:3-4")
+                 "@src/f.el:3-4\n```\n(defun f ()\n  x)\n```"))
+  (should (equal (herdr-message-quote "notes") "```\nnotes\n```"))
+  (should (equal (herdr-message-quote "  It fails.\n\n  Because x.\n" "ignored" t)
+                 "> It fails.\n>\n> Because x."))
+  (should (equal (herdr-message-quote " \n" "src/f.el:3") "@src/f.el:3"))
+  (should-not (herdr-message-quote "" nil t)))
+
 ;; Reading the agent in the minibuffer deactivates the region it is about.
 (ert-deftest herdr-message-session-keeps-the-region-across-the-agent-read ()
   (with-temp-buffer

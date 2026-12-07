@@ -2088,14 +2088,18 @@ terminal's screen moves on, so it has no lines."
                   (format ":%d" start-line)
                 (format ":%d-%d" start-line end-line))))))
 
-(defun herdr-agent--fenced (beginning end)
-  "Return the text from BEGINNING to END in a fence it does not hold."
-  (let ((text (string-trim-right
-               (substring-no-properties (filter-buffer-substring beginning end))))
+(defun herdr-agent--fence (text)
+  "Return TEXT in a fence it does not hold."
+  (let ((text (string-trim-right text))
         (fence "```"))
     (while (string-search fence text)
       (setq fence (concat fence "`")))
     (concat fence "\n" text "\n" fence)))
+
+(defun herdr-agent--fenced (beginning end)
+  "Return the text from BEGINNING to END in a fence it does not hold."
+  (herdr-agent--fence
+   (substring-no-properties (filter-buffer-substring beginning end))))
 
 (defun herdr-agent--send-context (entry)
   "Return context for agent ENTRY from the configured providers."
@@ -2445,14 +2449,11 @@ without one.")
       (run-hook-with-args-until-success 'herdr-message-conversation-functions
                                         target)))
 
-(defun herdr-agent--blockquoted (beginning end)
-  "Return the text from BEGINNING to END as a Markdown blockquote.
+(defun herdr-agent--blockquote (text)
+  "Return TEXT as a Markdown blockquote.
 The margin its lines share, as a terminal draws one, is left out."
-  (let* ((lines (split-string
-                 (string-trim
-                  (substring-no-properties (filter-buffer-substring beginning end))
-                  "[\n]+" "[ \t\n]+")
-                 "[ \t]*\n"))
+  (let* ((lines (split-string (string-trim text "[\n]+" "[ \t\n]+")
+                              "[ \t]*\n"))
          (margin (cl-loop for line in lines
                           unless (string-empty-p line)
                           minimize (string-match-p "[^ ]" line))))
@@ -2462,23 +2463,31 @@ The margin its lines share, as a terminal draws one, is left out."
                    (concat "> " (substring line margin))))
                lines "\n")))
 
+(defun herdr-message-quote (text &optional place conversation)
+  "Return TEXT quoted as a message quotes the selection it is about, or nil.
+TEXT taken from the agent's own conversation, as CONVERSATION says, is a
+blockquote of what was said.  Any other is fenced under an @ mention of
+PLACE, the file and lines it was taken from, or bare without one.  Blank
+TEXT leaves the mention alone."
+  (cond
+   ((string-blank-p text) (and place (concat "@" place)))
+   (conversation (herdr-agent--blockquote text))
+   (t (concat (if place (concat "@" place "\n") "")
+              (herdr-agent--fence text)))))
+
 (defun herdr-message--quote-selection (&optional directory target)
   "Return the active region fenced under an @ mention of its file, or nil.
 A file under DIRECTORY, where the agent works, is named relative to it.
 Any other buffer goes unnamed: its name is how Emacs keeps it, not what
 the message is about, and the context names it where there is one.  A
 region of TARGET's own conversation is a blockquote of what was said."
-  (cond
-   ((not (use-region-p)) nil)
-   ((and target (herdr-message--conversation-p target))
-    (herdr-agent--blockquoted (region-beginning) (region-end)))
-   (t
-    (concat (if buffer-file-name
-                (concat "@" (herdr-agent--place (region-beginning) (region-end)
-                                                directory)
-                        "\n")
-              "")
-            (herdr-agent--fenced (region-beginning) (region-end))))))
+  (when (use-region-p)
+    (let ((beginning (region-beginning))
+          (end (region-end)))
+      (herdr-message-quote
+       (substring-no-properties (filter-buffer-substring beginning end))
+       (and buffer-file-name (herdr-agent--place beginning end directory))
+       (and target (herdr-message--conversation-p target))))))
 
 (defun herdr-message--with-selection (text)
   "Return TEXT under the selection the message is about, if any."
