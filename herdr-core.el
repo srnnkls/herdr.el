@@ -32,9 +32,9 @@
   :type 'string)
 
 (defcustom herdr-socket-path nil
-  "Path to the herdr JSON API socket.
-When nil the path is derived from `herdr-session' and the herdr
-configuration directory."
+  "Path to the herdr-core JSON API socket.
+When nil the path is $HC_SOCKET, else derived from `herdr-session'
+and the herdr-core state directory."
   :type '(choice (const :tag "Derive from session" nil) file))
 
 (defcustom herdr-session 'shared
@@ -284,16 +284,18 @@ whatever an entry carries."
                        (mapcar #'cdr herdr-session-alist))))
 
 (defun herdr-socket-file ()
-  "Return the path of the herdr JSON API socket."
+  "Return the path of the herdr-core JSON API socket."
   (or herdr-socket-path
-      (let ((dir (expand-file-name
-                  "herdr" (or (getenv "XDG_CONFIG_HOME")
-                              (expand-file-name "~/.config"))))
-            (session (herdr-session-name)))
-        (expand-file-name "herdr.sock"
-                          (if session
-                              (expand-file-name session (expand-file-name "sessions" dir))
-                            dir)))))
+      (let ((hc-socket (getenv "HC_SOCKET")))
+        (and hc-socket (not (string-empty-p hc-socket)) hc-socket))
+      (let ((session (or (herdr-session-name) "default")))
+        (expand-file-name
+         (concat session ".sock")
+         (expand-file-name
+          session
+          (expand-file-name "herdr-core"
+                            (or (getenv "XDG_STATE_HOME")
+                                (expand-file-name "~/.local/state"))))))))
 
 (defvar herdr--server-keys (make-hash-table :test #'equal)
   "Canonical server keys of the sockets that existed when last resolved.")
