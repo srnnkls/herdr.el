@@ -286,9 +286,10 @@ its prompt, and nil leaves it alone. A terminal Emacs has no buffer for is attac
 ### Keeping a half-written prompt
 
 A prompt sent through herdr is appended to whatever the agent's input line already holds. When
-the agent's harness has a stash key, herdr.el presses it, pastes the message and submits it in one
-write, and the harness puts the draft back by itself; an agent that is blocked on a dialog is
-refused instead, since typing would answer the dialog. For a harness without one, when Emacs has
+the agent's harness has a stash key, herdr.el presses it and `C-u`, which tells herdr-core the
+draft is gone so it does not hold the message for it, then sends the message with `hc send`; the
+harness puts the draft back by itself. An agent that is blocked on a dialog is refused instead,
+since typing would answer the dialog. For a harness without one, when Emacs has
 the agent's terminal attached and its input line holds a draft, herdr.el clears the line, sends
 the message, and types the draft back afterwards. `herdr-agent-preserve-draft` turns both off.
 `herdr-agent-prompt-marker` and `herdr-agent-prompt-rule` describe where a harness's input line
