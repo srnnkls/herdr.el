@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests for bin/herdr-herd against a stub herdr, so no server is contacted.
+# Tests for bin/herdr-herd against a stub hc, so no core is contacted.
 #
 # Run with: sh bin/herdr-herd-tests.sh
 
@@ -12,66 +12,61 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 
 failures=0
 
-# The stub answers pane list and agent list from files the tests write, and
-# records every mutating call in calls.log.
-cat >"$work/herdr" <<'STUB'
+# The stub answers ls and get from files the tests write, and records
+# every mutating call in calls.log.
+cat >"$work/hc" <<'STUB'
 #!/bin/sh
-case "$1 ${2:-}" in
-"pane list") cat "$STUB_STATE/panes.json" ;;
-"agent list") cat "$STUB_STATE/agents.json" ;;
-"pane report-metadata")
-	shift 2
-	printf 'pane report-metadata %s\n' "$*" >>"$STUB_STATE/calls.log"
-	printf '{}\n'
-	;;
-"agent prompt")
-	shift 2
-	printf 'agent prompt %s\n' "$*" >>"$STUB_STATE/calls.log"
+case "$1" in
+ls) cat "$STUB_STATE/ls.json" ;;
+get) cat "$STUB_STATE/$2.json" ;;
+label | send)
+	command=$1
+	shift
+	printf '%s %s\n' "$command" "$*" >>"$STUB_STATE/calls.log"
 	printf '{}\n'
 	;;
 *)
-	printf 'stub herdr: unexpected %s\n' "$*" >&2
+	printf 'stub hc: unexpected %s\n' "$*" >&2
 	exit 64
 	;;
 esac
 STUB
-chmod +x "$work/herdr"
+chmod +x "$work/hc"
 
-# state PANES... — each argument is PANE=HERD|STATUS. An empty HERD means
-# the pane carries no herd token; STATUS defaults to idle. Agents are named
-# after their pane, except p9, which has only a terminal title.
+# state TERMINALS... — each argument is TERMINAL=HERD|STATUS. An empty HERD
+# means the terminal carries no herd label; STATUS defaults to idle.
+# Terminals are named after their address, except t9, which has only a
+# title.
 state() {
 	: >"$work/calls.log"
-	printf '{"result":{"panes":[' >"$work/panes.json"
-	printf '{"result":{"agents":[' >"$work/agents.json"
+	printf '{"terminals":[' >"$work/ls.json"
 	sep=
 	for pair in "$@"; do
-		pane=${pair%%=*}
+		terminal=${pair%%=*}
 		rest=${pair#*=}
 		herd=${rest%%|*}
 		status=${rest#*|}
 		[ "$status" != "$rest" ] || status=idle
-		printf '%s{"pane_id":"%s"' "$sep" "$pane" >>"$work/panes.json"
-		[ -z "$herd" ] || printf ',"tokens":{"herd":"%s"}' "$herd" >>"$work/panes.json"
-		printf '}' >>"$work/panes.json"
-		if [ "$pane" = w1:p9 ]; then
-			name='"terminal_title_stripped":"Fix the parser"'
+		printf '%s{"address":"%s"}' "$sep" "$terminal" >>"$work/ls.json"
+		labels='"ws":"w"'
+		[ -z "$herd" ] || labels="$labels,\"herd\":\"$herd\""
+		if [ "$terminal" = t9 ]; then
+			name='"title":"Fix the parser"'
 		else
-			name="\"name\":\"a-${pane#*:}\""
+			name="\"name\":\"a-$terminal\""
 		fi
-		printf '%s{"pane_id":"%s","agent":"claude","agent_status":"%s",%s}' \
-			"$sep" "$pane" "$status" "$name" >>"$work/agents.json"
+		printf '{"address":"%s","argv":["claude"],"labels":{%s},"status":{"state":"%s"},%s}\n' \
+			"$terminal" "$labels" "$status" "$name" >"$work/$terminal.json"
 		sep=,
 	done
-	printf ']}}\n' >>"$work/panes.json"
-	printf ']}}\n' >>"$work/agents.json"
+	printf ']}\n' >>"$work/ls.json"
 }
 
 run() {
-	pane=$1
+	terminal=$1
 	shift
-	PATH="$work:$PATH" STUB_STATE="$work" HERDR_ENV=1 HERDR_PANE_ID="$pane" \
-		HERDR_BIN_PATH="$work/herdr" "$script" "$@"
+	PATH="$work:$PATH" STUB_STATE="$work" HC_TERMINAL_ID="$terminal" \
+		HC_BIN_PATH="$work/hc" "$script" "$@"
 }
 
 check() {
@@ -86,45 +81,43 @@ check() {
 	fi
 }
 
-state "w1:p1=refactor" "w1:p2=refactor" "w1:p9=refactor" "w1:p3="
+state "t1=refactor" "t2=refactor" "t9=refactor" "t3="
 
-check "of reads this pane's herd" \
-	"refactor" "$(run w1:p1 of)"
-check "of is empty for a pane in no herd" \
-	"" "$(run w1:p3 of)"
+check "of reads this terminal's herd" \
+	"refactor" "$(run t1 of)"
+check "of is empty for a terminal in no herd" \
+	"" "$(run t3 of)"
 check "peers leave out the caller" \
-	"w1:p2      a-p2
-w1:p9      Fix the parser" "$(run w1:p1 peers)"
+	"t2         a-t2
+t9         Fix the parser" "$(run t1 peers)"
 check "members list the whole herd" \
-	"w1:p1      a-p1
-w1:p2      a-p2
-w1:p9      Fix the parser" "$(run w1:p1 members refactor)"
+	"t1         a-t1
+t2         a-t2
+t9         Fix the parser" "$(run t1 members refactor)"
 check "list groups members under their herd" \
 	"refactor
-  w1:p1      a-p1                             idle
-  w1:p2      a-p2                             idle
-  w1:p9      Fix the parser                   idle" "$(run w1:p1 list)"
+  t1         a-t1                             idle
+  t2         a-t2                             idle
+  t9         Fix the parser                   idle" "$(run t1 list)"
 
-run w1:p3 join refactor >/dev/null
-check "join sets the herd token" \
-	"pane report-metadata w1:p3 --source herdr-herd --token herd=refactor" \
-	"$(cat "$work/calls.log")"
+run t3 join refactor >/dev/null
+check "join sets the herd label" \
+	"label t3 herd=refactor" "$(cat "$work/calls.log")"
 
-state "w1:p1=refactor"
-run w1:p1 leave >/dev/null
-check "leave clears the herd and any leftover id" \
-	"pane report-metadata w1:p1 --source herdr-herd --clear-token herd --clear-token herd_id" \
-	"$(cat "$work/calls.log")"
+state "t1=refactor"
+run t1 leave >/dev/null
+check "leave removes the herd label" \
+	"label t1 herd=" "$(cat "$work/calls.log")"
 
-state "w1:p1=refactor" "w1:p2=refactor|working" "w1:p3=refactor"
-run w1:p1 say hello >/dev/null 2>&1
-check "say reaches the idle peers only, by pane" \
-	"agent prompt w1:p3 [refactor] w1:p1: hello" "$(cat "$work/calls.log")"
+state "t1=refactor" "t2=refactor|working" "t3=refactor"
+run t1 say hello >/dev/null 2>&1
+check "say reaches the idle peers only, by terminal" \
+	"send t3 [refactor] hello" "$(cat "$work/calls.log")"
 
-state "w1:p1=refactor" "w1:p2=other" "w1:p3=refactor"
-run w1:p1 tell w1:p3 hi there >/dev/null
-check "tell prompts a member of the caller's herd" \
-	"agent prompt w1:p3 hi there" "$(cat "$work/calls.log")"
+state "t1=refactor" "t2=other" "t3=refactor"
+run t1 tell t3 hi there >/dev/null
+check "tell sends to a member of the caller's herd" \
+	"send t3 hi there" "$(cat "$work/calls.log")"
 
 # A refusal exits non-zero, which `set -e' would otherwise make fatal here.
 status() {
@@ -133,22 +126,23 @@ status() {
 	printf '%s' "$code"
 }
 
-state "w1:p1=refactor" "w1:p2=other"
+state "t1=refactor" "t2=other"
 check "a herd name with whitespace is refused" \
-	"1" "$(status run w1:p1 join 'two words')"
-check "a refused join reports nothing" "" "$(cat "$work/calls.log")"
-check "telling a pane of another herd is refused" "1" "$(status run w1:p1 tell w1:p2 hi)"
-check "a refused tell prompts nobody" "" "$(cat "$work/calls.log")"
+	"1" "$(status run t1 join 'two words')"
+check "a refused join labels nothing" "" "$(cat "$work/calls.log")"
+check "telling a terminal of another herd is refused" "1" "$(status run t1 tell t2 hi)"
+check "a refused tell sends nothing" "" "$(cat "$work/calls.log")"
 
-state "w1:p1="
-check "leaving no herd is refused" "1" "$(status run w1:p1 leave)"
+state "t1="
+check "leaving no herd is refused" "1" "$(status run t1 leave)"
 
-check "an unknown command is refused" "1" "$(status run w1:p1 stampede)"
+check "an unknown command is refused" "1" "$(status run t1 stampede)"
 
 outside() {
-	PATH="$work:$PATH" STUB_STATE="$work" HERDR_ENV=0 "$script" of
+	env -u HC_TERMINAL_ID PATH="$work:$PATH" STUB_STATE="$work" \
+		HC_BIN_PATH="$work/hc" "$script" of
 }
-check "a pane outside herdr is refused" "1" "$(status outside)"
+check "a caller outside a terminal names one" "1" "$(status outside)"
 
 if [ "$failures" -eq 0 ]; then
 	printf '\nall checks passed\n'

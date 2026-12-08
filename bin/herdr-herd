@@ -1,20 +1,17 @@
 #!/bin/sh
-# herdr-herd — read and change the herd an agent's pane belongs to.
+# herdr-herd — read and change the herd a herdr-core terminal belongs to.
 #
-# Membership is pane metadata: a member's pane carries the token `herd',
-# naming its herd, reported under the source `herdr-herd'. Neither the
-# pane's label nor the agent's name is touched, and peers are addressed by
-# pane id. Everything here is `herdr pane report-metadata', `herdr pane
-# list' and `herdr agent prompt'; nothing is stored outside herdr, and
-# every command below can be typed by hand instead.
+# Membership is a terminal label: a member carries `herd=<name>'. Peers
+# are addressed by terminal id. Everything here is `hc ls', `hc get',
+# `hc label' and `hc send'; nothing is stored outside herdr-core, and every
+# command below can be typed by hand instead.
 #
-# A pane argument defaults to $HERDR_PANE_ID, which herdr injects into
-# every pane it manages, so an agent addresses itself with no arguments.
+# A terminal argument defaults to $HC_TERMINAL_ID, which herdr-core sets in
+# every terminal it runs, so an agent addresses itself with no arguments.
 
 set -eu
 
-HERDR=${HERDR_BIN_PATH:-herdr}
-SOURCE=herdr-herd
+HC=${HC_BIN_PATH:-hc}
 
 die() {
 	printf '%s\n' "$*" >&2
@@ -25,68 +22,74 @@ usage() {
 	cat <<'EOF'
 usage: herdr-herd <command> [argument ...]
 
-  list                     every herd and its members as pane, name, status
-  members [<herd>]         the members of <herd>, this pane's herd by default
-  peers                    the other members of this pane's herd
-  of [<pane>]              the herd a pane is in
-  join <herd>              put this pane in <herd>
-  leave [<pane>]           take a pane out of its herd
-  say <message>            send <message> to every idle peer
-  tell <pane> <message>    send <message> to one member of this pane's herd
+  list                       every herd and its members as terminal, name, status
+  members [<herd>]           the members of <herd>, this terminal's herd by default
+  peers                      the other members of this terminal's herd
+  of [<terminal>]            the herd a terminal is in
+  join <herd>                put this terminal in <herd>
+  leave [<terminal>]         take a terminal out of its herd
+  say <message>              send <message> to every idle peer
+  tell <terminal> <message>  send <message> to one member of this terminal's herd
 
-A pane defaults to $HERDR_PANE_ID.
+A terminal defaults to $HC_TERMINAL_ID.
 EOF
 }
 
-require_pane() {
+require_terminal() {
 	if [ -n "${1:-}" ]; then
 		printf '%s\n' "$1"
-	elif [ -n "${HERDR_PANE_ID:-}" ]; then
-		printf '%s\n' "$HERDR_PANE_ID"
+	elif [ -n "${HC_TERMINAL_ID:-}" ]; then
+		printf '%s\n' "$HC_TERMINAL_ID"
 	else
-		die "no pane given and HERDR_PANE_ID is unset; are you inside a herdr pane?"
+		die "no terminal given and HC_TERMINAL_ID is unset; are you inside a herdr-core terminal?"
 	fi
 }
 
-# Read every agent as tab-separated PANE, HERD, STATUS, NAME, where NAME
-# is the agent's name, else its terminal title, else its kind.
-agents() {
-	panes=$("$HERDR" pane list)
-	list=$("$HERDR" agent list)
-	PANES="$panes" AGENTS="$list" python3 -c '
-import json, os
+# Read every live terminal as tab-separated TERMINAL, HERD, STATUS, NAME,
+# where NAME is its name label, else its name, else its title, else its
+# program.
+terminals() {
+	HC="$HC" python3 -c '
+import json, os, subprocess
 
-panes = json.loads(os.environ["PANES"])["result"]["panes"]
-agents = json.loads(os.environ["AGENTS"])["result"]["agents"]
+hc = os.environ["HC"]
 
-herds = {p.get("pane_id"): (p.get("tokens") or {}).get("herd") or "" for p in panes}
+def call(*args):
+    return json.loads(subprocess.run([hc, *args, "--json"], check=True,
+                                     capture_output=True, text=True).stdout)
 
-for agent in agents:
-    pane = agent.get("pane_id") or ""
-    name = (agent.get("name") or agent.get("terminal_title_stripped")
-            or agent.get("agent") or "?")
+for summary in call("ls")["terminals"]:
+    terminal = call("get", summary["address"])
+    labels = terminal.get("labels") or {}
+    name = (labels.get("name") or terminal.get("name") or terminal.get("title")
+            or (terminal.get("argv") or ["?"])[0])
     print("\t".join([
-        pane,
-        herds.get(pane, ""),
-        agent.get("agent_status") or "",
+        terminal["address"],
+        labels.get("herd") or "",
+        (terminal.get("status") or {}).get("state") or "",
         " ".join(name.split()),
     ]))
 '
 }
 
 herd_of() {
-	pane=$(require_pane "${1:-}")
-	agents | awk -F '\t' -v p="$pane" '$1 == p { print $2 }'
+	terminal=$(require_terminal "${1:-}")
+	terminals | awk -F '\t' -v t="$terminal" '$1 == t { print $2 }'
 }
 
 in_herd() {
 	herd=$(herd_of "")
-	[ -n "$herd" ] || die "this pane is in no herd"
+	[ -n "$herd" ] || die "this terminal is in no herd"
+	printf '%s\n' "$herd"
+}
+
+cmd_of() {
+	herd=$(herd_of "${1:-}")
 	printf '%s\n' "$herd"
 }
 
 cmd_list() {
-	agents | awk -F '\t' '$2 != "" { printf "%s\t%s\t%s\t%s\n", $2, $1, $4, $3 }' |
+	terminals | awk -F '\t' '$2 != "" { printf "%s\t%s\t%s\t%s\n", $2, $1, $4, $3 }' |
 		sort |
 		awk -F '\t' '
 			$1 != herd { herd = $1; printf "%s\n", herd }
@@ -97,14 +100,14 @@ cmd_list() {
 cmd_members() {
 	herd=${1:-}
 	[ -n "$herd" ] || herd=$(in_herd)
-	agents | awk -F '\t' -v h="$herd" '$2 == h { printf "%-10s %s\n", $1, $4 }'
+	terminals | awk -F '\t' -v h="$herd" '$2 == h { printf "%-10s %s\n", $1, $4 }'
 }
 
 cmd_peers() {
-	pane=$(require_pane "")
+	self=$(require_terminal "")
 	herd=$(in_herd)
-	agents | awk -F '\t' -v h="$herd" -v p="$pane" \
-		'$2 == h && $1 != p { printf "%-10s %s\n", $1, $4 }'
+	terminals | awk -F '\t' -v h="$herd" -v t="$self" \
+		'$2 == h && $1 != t { printf "%-10s %s\n", $1, $4 }'
 }
 
 cmd_join() {
@@ -113,53 +116,48 @@ cmd_join() {
 	case $herd in
 	*[[:space:]]*) die "a herd name carries no whitespace: $herd" ;;
 	esac
-	pane=$(require_pane "")
-	"$HERDR" pane report-metadata "$pane" --source "$SOURCE" \
-		--token "herd=$herd" >/dev/null
-	printf '%s is in herd %s\n' "$pane" "$herd"
+	self=$(require_terminal "")
+	"$HC" label "$self" "herd=$herd" >/dev/null
+	printf '%s is in herd %s\n' "$self" "$herd"
 }
 
 cmd_leave() {
-	pane=$(require_pane "${1:-}")
-	herd=$(herd_of "$pane")
-	[ -n "$herd" ] || die "$pane is in no herd"
-	"$HERDR" pane report-metadata "$pane" --source "$SOURCE" \
-		--clear-token herd --clear-token herd_id >/dev/null
-	printf '%s left herd %s\n' "$pane" "$herd"
+	terminal=$(require_terminal "${1:-}")
+	herd=$(herd_of "$terminal")
+	[ -n "$herd" ] || die "$terminal is in no herd"
+	"$HC" label "$terminal" herd= >/dev/null
+	printf '%s left herd %s\n' "$terminal" "$herd"
 }
 
 cmd_say() {
 	[ "$#" -gt 0 ] || die "usage: herdr-herd say <message>"
-	pane=$(require_pane "")
+	self=$(require_terminal "")
 	herd=$(in_herd)
-	agents |
-		awk -F '\t' -v h="$herd" -v p="$pane" \
-			'$2 == h && $1 != p { print $1 "\t" $3 }' |
+	terminals |
+		awk -F '\t' -v h="$herd" -v t="$self" \
+			'$2 == h && $1 != t { print $1 "\t" $3 }' |
 		while IFS="$(printf '\t')" read -r peer status; do
 			if [ "$status" = working ] || [ "$status" = blocked ]; then
 				printf 'skipped %s (%s)\n' "$peer" "$status" >&2
 			else
-				"$HERDR" agent prompt "$peer" "[$herd] $pane: $*" >/dev/null
+				"$HC" send "$peer" "[$herd] $*" >/dev/null
 				printf 'told %s\n' "$peer"
 			fi
 		done
 }
 
 cmd_tell() {
-	[ "$#" -ge 2 ] || die "usage: herdr-herd tell <pane> <message>"
+	[ "$#" -ge 2 ] || die "usage: herdr-herd tell <terminal> <message>"
 	peer=$1
 	shift
 	herd=$(in_herd)
 	[ "$(herd_of "$peer")" = "$herd" ] || die "$peer is not in herd $herd"
-	"$HERDR" agent prompt "$peer" "$*" >/dev/null
+	"$HC" send "$peer" "$*" >/dev/null
 	printf 'told %s\n' "$peer"
 }
 
-[ "${HERDR_ENV:-}" = 1 ] ||
-	die "not inside a herdr pane: HERDR_ENV is not 1"
-
 command -v python3 >/dev/null 2>&1 ||
-	die "herdr-herd needs python3 to read herdr's JSON"
+	die "herdr-herd needs python3 to read herdr-core's JSON"
 
 command=${1:-}
 if [ "$#" -gt 0 ]; then
@@ -170,7 +168,7 @@ case $command in
 list) cmd_list ;;
 members) cmd_members "${1:-}" ;;
 peers) cmd_peers ;;
-of) printf '%s\n' "$(herd_of "${1:-}")" ;;
+of) cmd_of "${1:-}" ;;
 join) cmd_join "${1:-}" ;;
 leave) cmd_leave "${1:-}" ;;
 say) cmd_say "$@" ;;
