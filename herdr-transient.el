@@ -9,7 +9,7 @@
 
 ;;; Commentary:
 
-;; One transient for Herdr sessions, agents, and attachments.
+;; One transient for Herdr agents, terminals and attachments.
 
 ;;; Code:
 
@@ -122,16 +122,14 @@ to, so the two menus can be read as one."
     ("X" "stop all" herdr-transient--stop-all)]
    ["Attach"
     ("a" "agent" herdr-attach-agent)
-    ("p" "pane" herdr-attach-pane)
-    ("A" "session" herdr-attach-session)
-    ("J" "jump" herdr-jump)
-    ("o" "route project" herdr-assign-project-session)]
+    ("t" "terminal" herdr-attach-plain-terminal)
+    ("J" "jump" herdr-jump)]
    ["Find"
     ("i" "dashboard" herdr-status)
+    ("w" "workspace dashboard" herdr-workspace-status)
     ("I" "one line" herdr-transient--status)]
    ["Server"
-    ("S" "sessions" herdr-session-dispatch)
-    ("Z" "restart, panes run on" herdr-restart-server)
+    ("Z" "restart, terminals run on" herdr-restart-server)
     ("M-Z" "update herdr" herdr-update)]])
 
 (provide 'herdr-transient)

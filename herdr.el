@@ -15,13 +15,13 @@
 
 ;;; Commentary:
 
-;; Herdr runs a persistent server that owns terminals and exposes a
-;; newline-delimited JSON socket API.  This package speaks that API and
-;; attaches server-owned terminals into Emacs terminal buffers, so a herdr
-;; pane and an Emacs buffer are two views of one process.
+;; herdr-core (`hc') runs a persistent server that owns terminals and
+;; exposes a newline-delimited JSON socket API.  This package speaks that
+;; API and attaches the core's terminals into Emacs terminal buffers, so
+;; an hc terminal and an Emacs buffer are two views of one process.
 ;;
-;;   M-x herdr-attach-agent   attach a running agent's terminal
-;;   M-x herdr-attach-pane    attach any pane's terminal
+;;   M-x herdr-attach-agent            attach a running agent's terminal
+;;   M-x herdr-attach-plain-terminal   attach a terminal running no agent
 ;;
 ;; Every API method has a wrapper in herdr-api.el.
 
@@ -60,16 +60,15 @@
   :group 'herdr)
 
 (defcustom herdr-attach-takeover t
-  "Whether attaching claims input ownership of the terminal.
-Only one writable direct-attach client owns input per terminal, so
-attaching without takeover leaves the Emacs buffer read-only while
-another client holds it."
+  "Whether attaching claims input of the terminal.
+Nil attaches to watch only: the Emacs buffer neither types into the
+terminal nor resizes it."
   :type 'boolean
   :group 'herdr)
 
-(defcustom herdr-buffer-name-format "*herdr %k: %p %w %b*"
+(defcustom herdr-buffer-name-format "*herdr %k: %t %w %b*"
   "Format of the name `herdr-default-buffer-name' gives a terminal buffer.
-%k is what runs there, `agent' or `pane'; %p the pane's id; %w the
+%k is what runs there, `agent' or `terminal'; %t the terminal's id; %w the
 worktree and %r the project it belongs to; %b the git branch; %l the
 terminal's label.  A spec with nothing to say drops out together with
 the space before it."
@@ -78,8 +77,8 @@ the space before it."
 
 (defcustom herdr-buffer-name-function #'herdr-default-buffer-name
   "Function naming the Emacs buffer of an attached terminal.
-Called with the terminal's label, the directory it works in, its pane
-id and the agent running there; all but the label may be nil."
+Called with the terminal's label, the directory it works in, its
+terminal id and the agent running there; all but the label may be nil."
   :type 'function
   :group 'herdr)
 
@@ -132,17 +131,18 @@ and friends."
         (file-name-nondirectory program))))
 
 (defun herdr--terminal-entry (terminal)
-  "Return herdr-core TERMINAL as a herdr agent entry.
-A terminal stands for its own pane and tab; its `ws' label names the
-workspace it belongs to."
+  "Return herdr-core TERMINAL as a herdr entry.
+Its `ws' label names the workspace it belongs to, as `workspace_id'.
+`pane_id' repeats the terminal's address.  Only a terminal running an
+agent names one as its `agent'."
   (let* ((address (alist-get 'address terminal))
          (status (alist-get 'status terminal))
          (labels (alist-get 'labels terminal))
          (title (alist-get 'title terminal))
-         (agent (herdr--terminal-agent-name terminal)))
+         (agent (and (herdr--terminal-agent-p terminal)
+                     (herdr--terminal-agent-name terminal))))
     `((terminal_id . ,address)
       (pane_id . ,address)
-      (tab_id . ,address)
       (workspace_id . ,(alist-get 'ws labels))
       (name . ,(or (alist-get 'name labels) (alist-get 'name terminal)))
       (agent . ,agent)
@@ -171,44 +171,25 @@ workspace it belongs to."
   "Return the agent entry of the herdr-core terminal TARGET."
   (herdr--terminal-entry (herdr-api-terminal-get target)))
 
-(defun herdr-panes ()
-  "Return every herdr-core terminal as a pane entry."
+(defun herdr-terminal-entries ()
+  "Return every herdr-core terminal as an entry."
   (mapcar #'herdr--terminal-entry (herdr-terminals)))
 
-(defun herdr-tabs ()
-  "Return every herdr-core terminal as a tab entry."
-  (herdr-panes))
-
-(defun herdr-workspaces ()
-  "Return the workspaces the herdr-core terminals' `ws' labels name."
-  (let (counts)
-    (dolist (pane (herdr-panes))
-      (when-let* ((workspace (alist-get 'workspace_id pane)))
-        (cl-incf (alist-get workspace counts 0 nil #'equal))))
-    (mapcar (lambda (count)
-              `((workspace_id . ,(car count))
-                (label . ,(car count))
-                (pane_count . ,(cdr count))))
-            (nreverse counts))))
-
-(defun herdr-snapshot ()
-  "Return the full herdr session snapshot."
-  (alist-get 'snapshot (herdr-api-session-snapshot)))
-
 (defcustom herdr-workspace-label-function #'herdr-default-workspace-label
-  "Function returning the herdr workspace a directory's sessions belong in.
-It is called with a directory and returns the workspace's label.  An
-editor that groups work into workspaces of its own should return the
-name of the one owning the directory, so the two line up."
+  "Function returning the workspace a directory's terminals belong in.
+It is called with a directory and returns the workspace's label, which
+a terminal started there carries as its `ws' label.  An editor that
+groups work into workspaces of its own should return the name of the
+one owning the directory, so the two line up."
   :type 'function
   :group 'herdr)
 
 (defun herdr-default-workspace-label (directory)
-  "Return the herdr workspace label for DIRECTORY: its own name."
+  "Return the workspace label for DIRECTORY: its own name."
   (file-name-nondirectory (directory-file-name (expand-file-name directory))))
 
 (defun herdr-workspace-label (directory)
-  "Return the herdr workspace label DIRECTORY's sessions belong in."
+  "Return the workspace label DIRECTORY's terminals belong in."
   (funcall herdr-workspace-label-function directory))
 
 (defun herdr-default-current-workspace-label ()
@@ -231,56 +212,13 @@ name of the one owning the directory, so the two line up."
   "Return the current editor workspace label."
   (funcall herdr-current-workspace-label-function))
 
-(defun herdr-workspace-id (label)
-  "Return the id of the herdr workspace labelled LABEL, or nil."
-  (when label
-    (alist-get 'workspace_id
-               (cl-find-if (lambda (workspace)
-                             (equal (alist-get 'label workspace) label))
-                           (herdr-workspaces)))))
+(defun herdr-terminal-submit (terminal command)
+  "Paste COMMAND into herdr-core TERMINAL and press Enter."
+  (herdr-api-terminal-send terminal command))
 
-(defvar herdr--open-tab-cleanup-failed-function nil)
-
-(cl-defun herdr-open-tab (&key cwd label workspace env focus fresh)
-  "Open a tab labelled LABEL in the herdr workspace labelled WORKSPACE.
-CWD is its working directory.  Creates that workspace when it does not
-exist yet, or always with FRESH non-nil, and labels the tab it comes
-with rather than leaving an empty one behind.  Without a WORKSPACE the
-tab goes to the focused workspace, or to a new one when the session has
-none.  The reply carries `root_pane' and `tab'."
-  (let ((id (and (not fresh) (herdr-workspace-id workspace))))
-    (if (or id (and (not workspace) (not fresh) (herdr-workspaces)))
-        (herdr-api-tab-create :cwd cwd :label label :env env
-                              :workspace-id id :focus focus)
-      (let ((created (herdr-api-workspace-create
-                      :cwd cwd :label (or workspace label) :env env :focus focus)))
-        (condition-case err
-            (progn
-              (when-let* ((label label)
-                          (tab (alist-get 'tab created)))
-                (herdr-api-tab-rename label (alist-get 'tab_id tab)))
-              created)
-          (error
-           (when-let* ((workspace-id
-                        (or (alist-get 'workspace_id (alist-get 'workspace created))
-                            (alist-get 'workspace_id (alist-get 'tab created))
-                            (alist-get 'workspace_id (alist-get 'root_pane created))
-                            (when-let* ((tab-id (alist-get 'tab_id (alist-get 'tab created))))
-                              (car (split-string tab-id ":" t))))))
-             (condition-case nil
-                 (herdr-api-workspace-close workspace-id)
-               (error
-                (when herdr--open-tab-cleanup-failed-function
-                  (funcall herdr--open-tab-cleanup-failed-function created)))))
-           (signal (car err) (cdr err))))))))
-
-(defun herdr-pane-run (pane-id command)
-  "Paste COMMAND into PANE-ID and press Enter."
-  (herdr-api-terminal-send pane-id command))
-
-(defun herdr-pane-text (pane-id &optional lines)
-  "Return the screen of PANE-ID as text, under LINES lines of history."
-  (alist-get 'text (herdr-api-terminal-read pane-id :lines lines)))
+(defun herdr-terminal-text (terminal &optional lines)
+  "Return the screen of herdr-core TERMINAL as text, under LINES of history."
+  (alist-get 'text (herdr-api-terminal-read terminal :lines lines)))
 
 ;;;; Attaching terminals
 
@@ -299,10 +237,11 @@ none.  The reply carries `root_pane' and `tab'."
   :type 'natnum
   :group 'herdr)
 
-(defun herdr-attach-command (terminal-id &optional _takeover _session)
+(defun herdr-attach-command (terminal-id &optional observe)
   "Return the command attaching TERMINAL-ID.
-The session it runs on comes from `HC_SESSION' in the environment."
+OBSERVE attaches to watch only, never typing or resizing."
   `(,herdr-executable "attach" "--history" ,(number-to-string herdr-attach-history)
+                      ,@(and observe '("--observe"))
                       ,terminal-id))
 
 (defun herdr--terminal-exec (buffer program args)
@@ -405,14 +344,15 @@ A linked worktree answers with its own name, not its main checkout's."
               (root (locate-dominating-file directory ".git")))
     (file-name-nondirectory (directory-file-name root))))
 
-(defun herdr-default-buffer-name (label &optional directory pane agent)
+(defun herdr-default-buffer-name (label &optional directory terminal agent)
   "Return the buffer name for terminal LABEL working in DIRECTORY.
-PANE is its pane id and AGENT what runs there; `herdr-buffer-name-format'
-lays them out, so the terminal reads as *herdr agent: wF3:p1 app main*."
+TERMINAL is its terminal id and AGENT what runs there;
+`herdr-buffer-name-format' lays them out, so the terminal reads as
+*herdr agent: t7 app main*."
   (let ((name (format-spec
                herdr-buffer-name-format
-               `((?k . ,(if agent "agent" "pane"))
-                 (?p . ,(or pane ""))
+               `((?k . ,(if agent "agent" "terminal"))
+                 (?t . ,(or terminal ""))
                  (?w . ,(or (and directory (herdr-directory-worktree directory)) ""))
                  (?r . ,(or (and directory (herdr-directory-project directory)) ""))
                  (?b . ,(or (and directory (herdr-directory-branch directory)) ""))
@@ -473,18 +413,9 @@ fallback."
 (defvar herdr-appearance-retry-delay 10
   "Seconds after an attach to tell an agent herdr had not yet detected.")
 
-(defvar-local herdr--yield nil
-  "Whether this attachment through `herdr-yield' was last told it is shown.
-One of `shown', `hidden' and `unknown'; nil for any other attachment.")
-(put 'herdr--yield 'permanent-local t)
-
 (defvar-local herdr-terminal-id nil
   "Id of the herdr terminal this buffer shows.")
 (put 'herdr-terminal-id 'permanent-local t)
-
-(defvar-local herdr-terminal-session nil
-  "Session designator of the herdr server this buffer's terminal lives on.")
-(put 'herdr-terminal-session 'permanent-local t)
 
 (defvar-local herdr-terminal-server-key nil
   "Canonical server key of the herdr terminal this buffer shows.")
@@ -512,14 +443,12 @@ One of `shown', `hidden' and `unknown'; nil for any other attachment.")
 
 (defcustom herdr-terminal-quiet-exit-regexps
   '("\\`detached from "
-    "\\`server shut down: terminal [^ ]+ exited\\'"
-    "\\`server shut down: live update in progress")
+    "\\`server shut down: terminal [^ ]+ exited\\'")
   "Regexps matching the CLI lines that end a terminal without a fault.
-An attachment ends when the pane it shows does, and the process behind
-that pane ending - an agent given \\[universal-argument] \\`C-d', a shell
+An attachment ends when the terminal it shows does, and the process
+there ending - an agent given \\[universal-argument] \\`C-d', a shell
 told to exit - is the terminal running its course rather than anything
-going wrong, as is a live handoff replacing the server under it.  A
-line matching none of these is reported."
+going wrong.  A line matching none of these is reported."
   :type '(repeat regexp)
   :group 'herdr)
 
@@ -585,9 +514,7 @@ calling the sentinel already in place."
                (reason (herdr--terminal-error-reason text)))
           (when reason
             (setq herdr--terminal-error-reported t)
-            (let ((summary (format "Herdr %s / %s: %s"
-                                   (or (herdr-session-name herdr-terminal-session) "default")
-                                   herdr-terminal-id reason))
+            (let ((summary (format "herdr %s: %s" herdr-terminal-id reason))
                   (socket herdr-terminal-server-key)
                   (diagnostics (get-buffer-create "*herdr-errors*")))
               (with-current-buffer diagnostics
@@ -603,7 +530,7 @@ calling the sentinel already in place."
 
 (defcustom herdr-report-focus-loss nil
   "Whether attached terminals report Emacs focus loss to their process.
-Herdr's own client also reports focus for the pane, but only speaks
+Herdr's own client also reports focus for the terminal, but only speaks
 again when its focus changes, so a focus-out from Emacs leaves the
 process believing nobody is looking.  Nil drops the focus-out: Emacs
 reports focus-in only, and the process otherwise follows herdr."
@@ -680,13 +607,12 @@ changed."
         (set-window-parameter window 'herdr--pinned
                               (herdr--pin-key window (window-start window)))))))
 
-(defun herdr--terminal-agent (terminal-id session)
-  "Return the agent herdr runs in TERMINAL-ID on SESSION, or nil."
+(defun herdr--terminal-agent (terminal-id)
+  "Return the agent herdr runs in TERMINAL-ID, or nil."
   (condition-case nil
-      (herdr-with-session session
-        (alist-get 'agent (seq-find (lambda (agent)
-                                      (equal (alist-get 'terminal_id agent) terminal-id))
-                                    (herdr-agents))))
+      (alist-get 'agent (seq-find (lambda (agent)
+                                    (equal (alist-get 'terminal_id agent) terminal-id))
+                                  (herdr-agents)))
     (herdr-error nil)))
 
 (defvar herdr-pin-bottom-mode)
@@ -821,24 +747,16 @@ Runs for plain attachments and for the buffers other integrations build
 around a terminal, so an environment can claim the buffer - pinning it
 to a workspace, say - in one place.")
 
-(defun herdr-claim-buffer (buffer terminal-id &optional session agent)
-  "Mark BUFFER as showing TERMINAL-ID on SESSION's server.
+(defun herdr-claim-buffer (buffer terminal-id &optional agent)
+  "Mark BUFFER as showing TERMINAL-ID on the server in scope.
 AGENT names what runs there, asked of herdr when nil; see
-`herdr-pinned-agents'.
-SESSION defaults to the server in scope, named after the session that
-answers on it, so what the buffer says it is and where it is reached
-cannot drift apart.  `herdr-buffer-functions' then sees the buffer."
+`herdr-pinned-agents'.  `herdr-buffer-functions' then sees the buffer."
   (when (buffer-live-p buffer)
-    (let* ((server (if session
-                       (herdr-session-server-key session)
-                     (herdr-server-key)))
-           (session (or session (herdr-session-for-socket server) herdr-session)))
-      (with-current-buffer buffer
-        (setq herdr-terminal-id terminal-id
-              herdr-terminal-session session
-              herdr-terminal-server-key server))
-      (when (or herdr-pinned-agents herdr-drawn-cursor-agents)
-        (herdr--agent-modes buffer (or agent (herdr--terminal-agent terminal-id session)))))
+    (with-current-buffer buffer
+      (setq herdr-terminal-id terminal-id
+            herdr-terminal-server-key (herdr-server-key)))
+    (when (or herdr-pinned-agents herdr-drawn-cursor-agents)
+      (herdr--agent-modes buffer (or agent (herdr--terminal-agent terminal-id))))
     (herdr--watch-terminal-exit buffer)
     (run-hook-with-args 'herdr-buffer-functions buffer)
     buffer))
@@ -876,13 +794,13 @@ BODY must not create or kill terminal buffers."
                     (buffer-list))))))
 
 (defun herdr--free-buffer-name (label terminal-id &optional server-key directory
-                                      pane agent)
+                                      agent)
   "Return a buffer name for LABEL that no other terminal answers to.
 SERVER-KEY identifies the server terminal identity belongs to,
-DIRECTORY is where the terminal works, PANE its pane id and AGENT what
-runs there.  A taken name gets a counter.  Signals when TERMINAL-ID is
-the one already there."
-  (let* ((base (funcall herdr-buffer-name-function label directory pane agent))
+DIRECTORY is where the terminal TERMINAL-ID works and AGENT what runs
+there.  A taken name gets a counter.  Signals when TERMINAL-ID is the
+one already there."
+  (let* ((base (funcall herdr-buffer-name-function label directory terminal-id agent))
          (name base)
          (server-key (or server-key (herdr-server-key)))
          (counter 1))
@@ -899,7 +817,7 @@ the one already there."
 
 (defun herdr-live-directory (directory)
   "Return DIRECTORY as a directory name Emacs can work in, or nil.
-A pane keeps reporting where its process sits even once nothing answers
+A terminal keeps reporting where its process sits even once nothing answers
 for it - a worktree removed, a checkout trashed - and a buffer holding
 one as its `default-directory' takes down everything that consults it,
 from the mode hooks that run on attach to every later command."
@@ -908,30 +826,23 @@ from the mode hooks that run on attach to every later command."
              (file-accessible-directory-p directory))
     (file-name-as-directory (expand-file-name directory))))
 
-(cl-defun herdr-attach-terminal (terminal-id &key (session herdr-session)
-                                             label directory takeover display
-                                             agent pane)
-  "Attach TERMINAL-ID on SESSION to an Emacs terminal buffer.
-LABEL, PANE and AGENT name the buffer, DIRECTORY sets its
-`default-directory' when one still answers for it, TAKEOVER claims input
-ownership, and DISPLAY shows the buffer when non-nil.  AGENT names what
-runs there, as `herdr-claim-buffer' takes it.  Returns the buffer."
-  (let* ((herdr-session session)
-         (herdr-socket-path nil)
-         (server (herdr-session-server-key session))
+(cl-defun herdr-attach-terminal (terminal-id &key label directory
+                                             (takeover herdr-attach-takeover)
+                                             display agent)
+  "Attach TERMINAL-ID to an Emacs terminal buffer.
+LABEL and AGENT name the buffer, DIRECTORY sets its `default-directory'
+when one still answers for it, TAKEOVER claims input ownership, and
+DISPLAY shows the buffer when non-nil.  AGENT names what runs there, as
+`herdr-claim-buffer' takes it.  Returns the buffer."
+  (let* ((server (herdr-server-key))
          (name (herdr--free-buffer-name (or label terminal-id) terminal-id
-                                        server directory pane agent)))
+                                        server directory agent)))
     (when-let* ((existing (get-buffer name)))
       (kill-buffer existing))
-    (let* ((buffer (get-buffer-create name))
-           (command (herdr-attach-command terminal-id takeover session))
-           (start (and (string-match-p "herdr-\\(?:yield\\|raw\\)\\'" (car command))
-                       (if (and display (seq-some #'frame-focus-state (visible-frame-list)))
-                           'shown
-                         'hidden))))
+    (let ((buffer (get-buffer-create name))
+          (command (herdr-attach-command terminal-id (not takeover))))
       (with-current-buffer buffer
         (setq herdr-terminal-id terminal-id
-              herdr-terminal-session session
               herdr-terminal-server-key server)
         (if-let* ((live (herdr-live-directory directory)))
             (setq default-directory live)
@@ -939,63 +850,20 @@ runs there, as `herdr-claim-buffer' takes it.  Returns the buffer."
             (message "herdr: %s works in %s, which is gone"
                      (or label terminal-id)
                      (abbreviate-file-name directory)))))
-      (let ((process-environment
-             (append (and (herdr-session-name session)
-                          (list (concat "HC_SESSION=" (herdr-session-name session))))
-                     (and start
-                          (list (concat "HERDR_YIELD_START="
-                                        (if (eq start 'shown) "show" "hide"))))
-                     process-environment)))
+      (let ((process-environment (herdr-process-environment)))
         (setq buffer (herdr--terminal-exec buffer (car command) (cdr command))))
       (with-current-buffer buffer
-        (setq herdr--buffer-name (buffer-name))
-        (setq herdr--yield start))
-      (herdr-claim-buffer buffer terminal-id session agent)
+        (setq herdr--buffer-name (buffer-name)))
+      (herdr-claim-buffer buffer terminal-id agent)
       (when display (herdr-display-buffer buffer))
-      (herdr--yield-sync)
       (run-with-timer herdr-appearance-retry-delay nil #'herdr-tell-appearance)
       buffer)))
-
-;;;; Yielding the size
-
-(defun herdr--shown-p (buffer)
-  "Non-nil when a window on a visible frame of any terminal shows BUFFER.
-`get-buffer-window' with `visible' looks only at the selected frame's
-terminal, so a GUI frame and a tty client's frame would hide each other."
-  (seq-some (lambda (window) (eq (frame-visible-p (window-frame window)) t))
-            (get-buffer-window-list buffer nil t)))
-
-(defun herdr--yield-sync (&rest _)
-  "Tell every attachment through `herdr-yield' whether Emacs shows it.
-One a window shows while an Emacs frame has focus keeps Emacs's size;
-the rest hand it to whichever other client looks at their tab."
-  (let ((focused (seq-some #'frame-focus-state (visible-frame-list)))
-        revealed)
-    (dolist (buffer (buffer-list))
-      (when-let* ((state (buffer-local-value 'herdr--yield buffer))
-                  (process (get-buffer-process buffer))
-                  ((process-live-p process)))
-        (let ((wanted (if (and focused (herdr--shown-p buffer))
-                          'shown
-                        'hidden)))
-          (unless (eq state wanted)
-            (when (eq wanted 'shown)
-              (setq revealed t))
-            (with-current-buffer buffer
-              (setq herdr--yield wanted)
-              (herdr-terminal-send (format "\e_herdr-yield;%s\e\\"
-                                           (if (eq wanted 'shown) "show" "hide"))))))))
-    (when revealed
-      (run-with-timer 0 nil #'herdr-tell-appearance))))
-
-(add-hook 'window-buffer-change-functions #'herdr--yield-sync)
-(add-function :after after-focus-change-function #'herdr--yield-sync)
 
 ;;;; Telling agents the appearance
 
 (defcustom herdr-appearance-agents '("claude")
   "Agents an attached terminal tells whether Emacs is light or dark.
-Herdr passes a pane the color scheme its own terminal clients report,
+Herdr passes a terminal the color scheme its own clients report,
 and an attachment reports none, so Emacs reports its own to these
 agents, as a terminal does when its color scheme changes."
   :type '(repeat string)
@@ -1011,132 +879,31 @@ agents, as a terminal does when its color scheme changes."
     (if (color-dark-p rgb) 'dark 'light)))
 
 (defun herdr--appearance-pending (appearance)
-  "Return the live attachments whose agent was not told APPEARANCE.
-One `herdr-yield' hides drops its input, so it waits until shown."
+  "Return the live attachments whose agent was not told APPEARANCE."
   (seq-filter (lambda (buffer)
                 (and (buffer-local-value 'herdr-terminal-id buffer)
-                     (not (eq (buffer-local-value 'herdr--yield buffer) 'hidden))
                      (not (eq (buffer-local-value 'herdr--appearance buffer)
                               appearance))
                      (process-live-p (get-buffer-process buffer))))
               (buffer-list)))
 
-(defvar herdr-host-theme-duration 2
-  "Seconds the client reporting Emacs's colors to herdr stays attached.
-It is terminated then, and killed a second later if still running.")
-
-(defvar herdr--host-themes (make-hash-table :test #'equal)
-  "Map from herdr session name to the colors last reported to it.
-Each value is a list (FOREGROUND BACKGROUND PROCESS).")
-
-(defun herdr--host-colors ()
-  "Return the default face's colors as OSC color specs, or nil.
-The value is a cons of the foreground and background specs."
-  (cl-flet ((spec (color)
-              (when-let* ((values (and color
-                                       (or (color-values-from-color-spec color)
-                                           (color-values color)))))
-                (apply #'format "rgb:%04x/%04x/%04x" values))))
-    (when-let* ((fg (spec (face-foreground 'default nil t)))
-                (bg (spec (face-background 'default nil t))))
-      (cons fg bg))))
-
-(defun herdr--host-theme-filter (colors appearance)
-  "Return a process filter answering a herdr client's color queries.
-COLORS is a cons of foreground and background specs; APPEARANCE is
-`light' or `dark'."
-  (let ((pending ""))
-    (lambda (process output)
-      (setq pending (concat pending output))
-      (let ((start 0))
-        (while (string-match
-                "\e\\]\\(1[01]\\);\\?\\(?:\a\\|\e\\\\\\)\\|\e\\[\\?996n" pending start)
-          (setq start (match-end 0))
-          (process-send-string
-           process
-           (pcase (match-string 1 pending)
-             ("10" (format "\e]10;%s\e\\" (car colors)))
-             ("11" (format "\e]11;%s\e\\" (cdr colors)))
-             (_ (if (eq appearance 'dark) "\e[?997;1n" "\e[?997;2n")))))
-        (setq pending (substring pending (max start (- (length pending) 16))))))))
-
-(defun herdr--report-host-theme (name buffers)
-  "Report Emacs's colors as the host theme of the herdr session NAME.
-Herdr paints panes after the theme its foreground client reports, and
-an attachment reports none, so a throwaway full client attaches long
-enough to answer herdr's color queries.  BUFFERS are the session's
-attachments; the first one shown lends the client its size.  Another
-client may report its own theme after this one detaches, so the same
-colors are reported again unless their reporter is still attached."
-  (when-let* ((colors (herdr--host-colors))
-              (appearance (herdr--appearance)))
-    (let ((last (gethash name herdr--host-themes)))
-      (unless (and (equal (list (car colors) (cdr colors)) (seq-take last 2))
-                   (process-live-p (nth 2 last)))
-        (when (process-live-p (nth 2 last))
-          (delete-process (nth 2 last)))
-        (let* ((window (seq-some (lambda (buffer) (get-buffer-window buffer t))
-                                 buffers))
-               (process-environment
-                (cons "TERM=xterm-ghostty"
-                      (seq-remove (lambda (variable)
-                                    (string-prefix-p "HERDR_" variable))
-                                  process-environment)))
-               (process (make-process
-                         :name (format "herdr-host-theme-%s" name)
-                         :command (list herdr-executable "--session" name)
-                         :connection-type 'pty
-                         :noquery t
-                         :filter (herdr--host-theme-filter colors appearance)
-                         :sentinel #'ignore)))
-          (set-process-window-size process
-                                   (if window (window-body-height window) 60)
-                                   (if window (window-body-width window) 200))
-          (puthash name (list (car colors) (cdr colors) process) herdr--host-themes)
-          (run-with-timer herdr-host-theme-duration nil
-                          (lambda ()
-                            (when (process-live-p process)
-                              (signal-process process 'TERM)
-                              (run-with-timer 1 nil #'delete-process process)))))))))
-
 (defun herdr-tell-appearance (&rest _)
   "Tell each attached agent of `herdr-appearance-agents' Emacs's appearance.
 The report is the one a terminal sends an application that asked to
-hear of color scheme changes: CSI ? 997 ; 1 n for dark, 2 for light.
-Each herdr session with an attachment hears Emacs's colors as well."
-  (pcase-dolist (`(,name . ,buffers)
-                 (seq-group-by
-                  (lambda (buffer)
-                    (or (herdr-session-name
-                         (buffer-local-value 'herdr-terminal-session buffer))
-                        "default"))
-                  (seq-filter (lambda (buffer)
-                                (and (buffer-local-value 'herdr-terminal-id buffer)
-                                     (process-live-p (get-buffer-process buffer))))
-                              (buffer-list))))
-    (condition-case err
-        (herdr--report-host-theme name buffers)
-      (error (let ((inhibit-message t))
-               (message "herdr: reporting colors to %s: %s"
-                        name (error-message-string err))))))
-  (when-let* ((appearance (herdr--appearance)))
-    (pcase-dolist (`(,session . ,buffers)
-                   (seq-group-by (lambda (buffer)
-                                   (buffer-local-value 'herdr-terminal-session buffer))
-                                 (herdr--appearance-pending appearance)))
-      (let ((agents (condition-case nil
-                        (herdr-with-session session (herdr-agents))
-                      (herdr-error nil))))
-        (dolist (buffer buffers)
-          (let* ((terminal-id (buffer-local-value 'herdr-terminal-id buffer))
-                 (agent (seq-find (lambda (agent)
-                                    (equal (alist-get 'terminal_id agent) terminal-id))
-                                  agents)))
-            (when (member (alist-get 'agent agent) herdr-appearance-agents)
-              (with-current-buffer buffer
-                (setq herdr--appearance appearance)
-                (herdr-terminal-send
-                 (if (eq appearance 'dark) "\e[?997;1n" "\e[?997;2n"))))))))))
+hear of color scheme changes: CSI ? 997 ; 1 n for dark, 2 for light."
+  (when-let* ((appearance (herdr--appearance))
+              (buffers (herdr--appearance-pending appearance)))
+    (let ((agents (condition-case nil (herdr-agents) (herdr-error nil))))
+      (dolist (buffer buffers)
+        (let* ((terminal-id (buffer-local-value 'herdr-terminal-id buffer))
+               (agent (seq-find (lambda (agent)
+                                  (equal (alist-get 'terminal_id agent) terminal-id))
+                                agents)))
+          (when (member (alist-get 'agent agent) herdr-appearance-agents)
+            (with-current-buffer buffer
+              (setq herdr--appearance appearance)
+              (herdr-terminal-send
+               (if (eq appearance 'dark) "\e[?997;1n" "\e[?997;2n")))))))))
 
 (add-hook 'enable-theme-functions #'herdr-tell-appearance)
 
@@ -1149,7 +916,6 @@ placeholder name it launched under; its buffer keeps the name herdr gave
 it until then.  A buffer renamed by hand is left as it is."
   (dolist (entry entries)
     (let ((directory (herdr-entry-directory entry))
-          (pane (alist-get 'pane_id entry))
           (agent (alist-get 'agent entry)))
       (when-let* ((target (herdr--entry-target entry))
                   (buffer (herdr-terminal-buffer (cdr target) (car target)))
@@ -1157,38 +923,14 @@ it until then.  A buffer renamed by hand is left as it is."
                   ((equal (buffer-name buffer) given))
                   (label (herdr--entry-label entry))
                   ((not (equal (funcall herdr-buffer-name-function
-                                        label directory pane agent)
+                                        label directory (cdr target) agent)
                                given)))
                   (name (ignore-error user-error
                           (herdr--free-buffer-name label (cdr target) (car target)
-                                                   directory pane agent))))
+                                                   directory agent))))
         (with-current-buffer buffer
           (rename-buffer name)
           (setq herdr--buffer-name name))))))
-
-(defcustom herdr-workspace-follows-agent t
-  "Whether a workspace holding one agent alone goes by that agent's label.
-The workspace is renamed whenever the label moves, as its buffer is."
-  :type 'boolean
-  :group 'herdr)
-
-(defun herdr-follow-workspace-labels (entries workspaces)
-  "Rename WORKSPACES that hold one agent of ENTRIES alone after its label.
-WORKSPACES is a table of workspace records keyed by server key and
-workspace id; a renamed record takes the new label."
-  (when herdr-workspace-follows-agent
-    (dolist (entry entries)
-      (when-let* (((alist-get 'agent entry))
-                  (server (herdr--entry-server entry))
-                  (id (alist-get 'workspace_id entry))
-                  (workspace (gethash (cons server id) workspaces))
-                  ((eql (alist-get 'pane_count workspace) 1))
-                  (label (herdr--entry-label entry))
-                  ((not (equal label (alist-get 'label workspace)))))
-        (ignore-error herdr-error
-          (let ((herdr-socket-path server))
-            (herdr-api-workspace-rename label id))
-          (setf (alist-get 'label workspace) label))))))
 
 (defun herdr-entry-label (entry)
   "Return the name ENTRY is known by, for whatever reads herdr's entries.
@@ -1244,8 +986,8 @@ addresses it with; only what is displayed changes."
 
 (defun herdr-agent-entry-title (entry)
   "Return the title agent ENTRY is shown by, or nil where it has no name.
-That is the title its name was given as, kept in its pane's `title'
-token, while the name is still that title's slug; otherwise what
+That is the title its name was given as, kept in its terminal's `title'
+label, while the name is still that title's slug; otherwise what
 `herdr-agent-title-function' makes of the name."
   (when-let* ((name (alist-get 'name entry)))
     (let ((title (alist-get 'title (alist-get 'tokens entry))))
@@ -1268,16 +1010,16 @@ leaves it, is shown by `herdr-agent-title-function' as a name would be."
       label)))
 
 (defun herdr--entry-label (entry)
-  "Return a short label for pane or agent ENTRY."
+  "Return a short label for terminal or agent ENTRY."
   (or (herdr-agent-entry-title entry)
       (alist-get 'label entry)
       (herdr--terminal-label entry)
       (alist-get 'agent entry)
-      (alist-get 'pane_id entry)))
+      (alist-get 'terminal_id entry)))
 
 (defun herdr-entry-directory (entry)
-  "Return the directory pane or agent ENTRY is working in.
-Herdr reports both where the pane was opened and where its foreground
+  "Return the directory terminal or agent ENTRY is working in.
+Herdr reports both where the terminal was opened and where its foreground
 process actually sits, and an agent that moves itself — into a worktree,
 say — only moves the latter."
   (let ((foreground (alist-get 'foreground_cwd entry))
@@ -1287,7 +1029,7 @@ say — only moves the latter."
           ((and (stringp start) (not (string-empty-p start))) start))))
 
 (defvar herdr-entry-annotation-functions nil
-  "Functions adding annotation fields to a session entry.
+  "Functions adding annotation fields to a terminal entry.
 Each is called with the entry and returns a string to append to the
 completion annotation, or nil.")
 
@@ -1303,18 +1045,12 @@ completion annotation, or nil.")
   "Return the identity ENTRY is deduplicated by."
   (cons (or (alist-get 'server_key entry) (herdr-server-key))
         (or (alist-get 'terminal_id entry)
-            (alist-get 'pane_id entry)
             (herdr--entry-label entry))))
 
-(defun herdr--entry-session-label (entry)
-  "Return the session ENTRY lives on, once more than one is in play."
-  (when (cdr (herdr-known-sessions))
-    (or (herdr-session-name (alist-get 'session entry)) "shared")))
-
 (defun herdr--entry-annotation (entry)
-  "Return the completion annotation for pane or agent ENTRY."
+  "Return the completion annotation for terminal or agent ENTRY."
   (string-join
-   (delq nil (append (list (herdr--entry-session-label entry)
+   (delq nil (append (list (alist-get 'terminal_id entry)
                            (alist-get 'agent entry)
                            (alist-get 'agent_status entry)
                            (when-let* ((cwd (herdr-entry-directory entry)))
@@ -1375,7 +1111,7 @@ an entry and answers with the heading it goes under."
              (cycle-sort-function . identity)
              (category . herdr-entry)))))
     (unless candidates
-      (user-error "No matching herdr %s" (or require-agent "sessions")))
+      (user-error "No matching herdr %s" (or require-agent "terminal")))
     (let ((choice (completing-read
                    prompt
                    (lambda (string predicate action)
@@ -1419,10 +1155,10 @@ plain annotation stands in."
                           :group group)
       (herdr-read-entry prompt entries :group group))))
 
-;;;; Sessions
+;;;; Entries
 
 (defvar herdr-session-functions '(herdr-agent-sessions)
-  "Functions returning lists of session entries for `herdr-jump'.
+  "Functions returning lists of entries for `herdr-jump'.
 Entries are alists; `kind' names the group they appear under and
 `buffer' points at the Emacs buffer showing them, when one exists.")
 
@@ -1430,74 +1166,52 @@ Entries are alists; `kind' names the group they appear under and
   "Non-nil when `herdr-agent-sessions' keeps the names its agents go by.")
 
 (defvar herdr--session-read-functions nil
-  "Functions called with SESSION and ERROR once each session has been read.
-ERROR is nil when SESSION answered, and the error it failed with when
-`herdr--session-entries' skipped it.")
+  "Functions called with nil and ERROR once the core has been read.
+ERROR is nil when the core answered, and the error it failed with when
+`herdr--session-entries' got nothing from it.")
 
 (defvar herdr-entries-in-scope-function #'herdr-sessions
   "Function answering with the entries a command reads a target from.
 A dashboard binds this to the entries it shows, so a command reading a
-target offers what is on screen — the project it is scoped to, and what
-its filters left — rather than every session the servers report.")
+target offers what is on screen - the workspace or project it is scoped
+to, and what its filters left - rather than every terminal the core
+reports.")
 
 (defun herdr-entries-in-scope ()
-  "Return the session entries a command should read a target from."
+  "Return the entries a command should read a target from."
   (funcall herdr-entries-in-scope-function))
 
-(defun herdr--pane-labels ()
-  "Return the manual label of every pane, keyed by pane id.
-Herdr reports an agent without the label of the pane it occupies, and
-the label is where a pane records durable state of its own."
-  (let ((labels (make-hash-table :test #'equal)))
-    (dolist (pane (herdr-panes) labels)
-      (when-let* ((label (alist-get 'label pane)))
-        (puthash (alist-get 'pane_id pane) label labels)))))
-
 (defun herdr-agent-sessions ()
-  "Return the agents of the herdr session in scope as session entries.
-Each carries `pane_label', the manual label of the pane it occupies."
-  (let* ((labels (herdr--pane-labels))
-         (entries (mapcar (lambda (agent)
-                            (append `((kind . "herdr")
-                                      (session . ,herdr-session)
-                                      (server_key . ,(herdr-server-key))
-                                      (pane_label . ,(gethash (alist-get 'pane_id agent)
-                                                              labels)))
-                                    agent))
-                          (herdr-agents))))
+  "Return the agents the core runs as entries."
+  (let ((entries (mapcar (lambda (agent)
+                           (append `((kind . "herdr")
+                                     (server_key . ,(herdr-server-key)))
+                                   agent))
+                         (herdr-agents))))
     (if (and herdr--keep-names (fboundp 'herdr-agent-keep-names))
         (herdr-agent-keep-names entries)
       entries)))
 
 (defun herdr--session-entries ()
-  "Return the entries of every session in `herdr-all-sessions'.
-A session whose read fails is skipped whole rather than started, and
-`herdr--session-read-functions' learn how each read went."
-  (apply #'append
-         (mapcar
-          (lambda (session)
-            (let ((herdr-socket-path (if (equal session herdr-session)
-                                         herdr-socket-path
-                                       nil))
-                  (herdr-session (or session herdr-session)))
-              (condition-case error
-                  (let ((entries (apply #'append (mapcar #'funcall herdr-session-functions))))
-                    (run-hook-with-args 'herdr--session-read-functions session nil)
-                    (mapcar (lambda (entry)
-                              (let ((entry (copy-alist entry)))
-                                (if (assq 'server_key entry)
-                                    (when (null (alist-get 'server_key entry))
-                                      (setf (alist-get 'server_key entry) (herdr-server-key)))
-                                  (setf (alist-get 'server_key entry) (herdr-server-key)))
-                                entry))
-                            entries))
-                (herdr-error
-                 (run-hook-with-args 'herdr--session-read-functions session error)
-                 nil))))
-          (herdr-all-sessions))))
+  "Return the entries every function of `herdr-session-functions' answers.
+A core that cannot be read answers none, and
+`herdr--session-read-functions' learn how the read went."
+  (condition-case error
+      (let ((entries (apply #'append (mapcar #'funcall herdr-session-functions)))
+            (server (herdr-server-key)))
+        (run-hook-with-args 'herdr--session-read-functions nil nil)
+        (mapcar (lambda (entry)
+                  (let ((entry (copy-alist entry)))
+                    (unless (alist-get 'server_key entry)
+                      (setf (alist-get 'server_key entry) server))
+                    entry))
+                entries))
+    (herdr-error
+     (run-hook-with-args 'herdr--session-read-functions nil error)
+     nil)))
 
 (defun herdr-sessions ()
-  "Return every running session, one entry per terminal.
+  "Return every running terminal entry, one per terminal.
 Entries that already have an Emacs buffer win over bare ones."
   (let ((seen (make-hash-table :test 'equal))
         (order nil))
@@ -1529,7 +1243,7 @@ Entries that already have an Emacs buffer win over bare ones."
   "Functions called with the target of an agent that came to the foreground.")
 
 (defun herdr--record-session-target (target)
-  "Move composite session TARGET to the front of the recent list."
+  "Move composite TARGET to the front of the recent list."
   (when (and target (not (equal target (car herdr--recent-session-targets))))
     (setq herdr--recent-session-targets
           (cons target (delete target herdr--recent-session-targets)))
@@ -1548,44 +1262,19 @@ decides among the agents nothing has been near."
     (append recent (cl-remove-if (lambda (entry) (memq entry recent)) entries))))
 
 (defun herdr--prune-session-targets (entries)
-  "Drop recent session targets that are absent from ENTRIES."
+  "Drop recent targets that are absent from ENTRIES."
   (let ((targets (delq nil (mapcar #'herdr--entry-target entries))))
     (setq herdr--recent-session-targets
           (cl-remove-if-not (lambda (target) (member target targets))
                             herdr--recent-session-targets))))
 
-(defun herdr-retarget-terminals (server-key renames)
-  "Follow the terminals SERVER-KEY renumbered, given as RENAMES.
-RENAMES is an alist from each old terminal id to its new one.  A live
-handoff keeps a pane's process and gives its terminal a new id, so
-every buffer and recent target naming an old one is moved to the new
-one, and an attachment through `herdr-yield' is told where to reconnect."
-  (dolist (buffer (buffer-list))
-    (when-let* (((equal (buffer-local-value 'herdr-terminal-server-key buffer)
-                        server-key))
-                (new (cdr (assoc (buffer-local-value 'herdr-terminal-id buffer)
-                                 renames))))
-      (with-current-buffer buffer
-        (setq herdr-terminal-id new)
-        (when (and herdr--yield (process-live-p (get-buffer-process buffer)))
-          (herdr-terminal-send (format "\e_herdr-yield;target;%s\e\\" new))))))
-  (setq herdr--recent-session-targets
-        (mapcar (lambda (target)
-                  (if-let* (((equal (car target) server-key))
-                            (new (cdr (assoc (cdr target) renames))))
-                      (cons server-key new)
-                    target))
-                herdr--recent-session-targets)))
-
 (defun herdr-visit (entry)
   "Show ENTRY and return its buffer.
-An entry that nothing shows yet is attached first, on the server it
-came from."
+An entry that nothing shows yet is attached first."
   (let ((buffer
          (if-let* ((buffer (herdr--entry-buffer entry)))
              (progn (pop-to-buffer buffer) buffer)
-           (herdr-with-session (alist-get 'session entry)
-             (herdr-attach-entry entry)))))
+           (herdr-attach-entry entry))))
     (when (and buffer (alist-get 'agent entry))
       (herdr--record-session-target (herdr--entry-target entry)))
     buffer))
@@ -1595,494 +1284,54 @@ came from."
 (autoload 'herdr-agent-attach-entry "herdr-agent")
 (defvar herdr-attach-functions '(herdr-agent-attach-entry)
   "Functions that may claim an entry before it is attached as a terminal.
-Each is called with the pane or agent alist and returns the buffer it
+Each is called with the terminal or agent entry and returns the buffer it
 opened, or nil to let the next one try.  The plain terminal attach runs
 only when all of them decline.")
 
-(defun herdr-attach-entry (entry &optional session)
-  "Attach ENTRY on SESSION and return the buffer showing it.
-SESSION defaults to ENTRY's session, then `herdr-session'.
+(defun herdr-attach-entry (entry)
+  "Attach ENTRY and return the buffer showing it.
 Gives `herdr-attach-functions' the first chance to claim ENTRY."
-  (let* ((herdr-session (or session (alist-get 'session entry) herdr-session))
-         (herdr-socket-path nil)
-         (entry (copy-tree entry)))
-    (setf (alist-get 'session entry) herdr-session
-          (alist-get 'server_key entry) (herdr-server-key))
+  (let ((entry (copy-tree entry)))
+    (setf (alist-get 'server_key entry) (herdr-server-key))
     (or (run-hook-with-args-until-success 'herdr-attach-functions entry)
         (herdr-attach-terminal (alist-get 'terminal_id entry)
-                               :session herdr-session
                                :label (herdr--entry-label entry)
                                :directory (herdr-entry-directory entry)
                                :takeover herdr-attach-takeover
                                :display t
-                               :agent (alist-get 'agent entry)
-                               :pane (alist-get 'pane_id entry)))))
+                               :agent (alist-get 'agent entry)))))
 
 ;;;###autoload
 (defun herdr-attach-agent (agent)
   "Attach the terminal of herdr AGENT to an Emacs buffer.
-Offers the agents of the session this directory routes to, read the way
-every other agent prompt reads them."
-  (interactive (list (herdr-with-session (herdr-session-for)
-                       (herdr-read-agent "Attach herdr agent: "
-                                         (herdr-agent-sessions)))))
+Offers the core's agents, read the way every other agent prompt reads
+them."
+  (interactive (list (herdr-read-agent "Attach herdr agent: "
+                                       (herdr-agent-sessions))))
   (herdr-attach-entry agent))
 
 ;;;###autoload
-(defun herdr-attach-pane (pane)
-  "Attach the terminal of herdr PANE to an Emacs buffer.
-Offers the plain panes of the session this directory routes to: the
-ones running no agent, which `herdr-attach-agent' already offers and
-draws far better than a pane row can."
+(defun herdr-attach-plain-terminal (terminal)
+  "Attach herdr-core TERMINAL, one running no agent, to an Emacs buffer.
+Offers the core's terminals that run no agent, which
+`herdr-attach-agent' already offers and draws far better than a plain
+row can."
   (interactive
-   (list (herdr-with-session (herdr-session-for)
-           (let* ((session herdr-session)
-                  (panes (cl-remove-if (lambda (pane) (alist-get 'agent pane))
-                                       (herdr-panes))))
-             (unless panes
-               (user-error "Every pane on %s runs an agent; attach one of those"
-                           (or (herdr-session-name session) "the shared session")))
-             (herdr-read-entry
-              "Attach herdr pane: "
-              (mapcar (lambda (pane)
-                        (append `((kind . "herdr") (session . ,session)) pane))
-                      panes))))))
-  (herdr-attach-entry pane))
-
-;;;; Attaching a whole session
-
-(defcustom herdr-workspace-open-function nil
-  "Function opening an editor workspace for a herdr workspace group.
-Called with the workspace alist and the directory its panes work in,
-before `herdr-attach-session' attaches that group's terminals.  Its
-return value is bound to `herdr-attach-session-workspace' while those
-terminals are attached.  Nil attaches everything wherever you are."
-  :type '(choice (const :tag "Attach where you are" nil) function)
-  :group 'herdr)
-
-(defcustom herdr-attach-session-workspace-policy 'mirror
-  "How full herdr sessions are grouped into editor workspaces.
-`mirror' preserves each herdr workspace as a separate group.  `merge'
-combines entries whose working directories have the same
-`herdr-workspace-label'."
-  :type '(choice (const :tag "Mirror herdr workspaces" mirror)
-                 (const :tag "Merge by editor workspace label" merge))
-  :group 'herdr)
-
-(defvar herdr-attach-session-workspace nil
-  "Editor workspace selected for the session group being attached.")
-
-(defun herdr-session-layout (&optional all)
-  "Return the herdr session's workspaces paired with their entries.
-Agents only, unless ALL asks for every pane.  Workspaces with nothing
-in them are left out."
-  (let* ((tabs (mapcar (lambda (tab)
-                         (cons (alist-get 'tab_id tab) (alist-get 'label tab)))
-                       (herdr-tabs)))
-         (panes (mapcar (lambda (pane)
-                          (append `((kind . "herdr")
-                                    (session . ,herdr-session)
-                                    (server_key . ,(herdr-server-key)))
-                                  (unless (alist-get 'label pane)
-                                    `((label . ,(cdr (assoc (alist-get 'tab_id pane) tabs)))))
-                                  pane))
-                        (if all (herdr-panes) (herdr-agents)))))
-    (delq nil
-          (mapcar (lambda (workspace)
-                    (when-let* ((members (cl-remove-if-not
-                                          (lambda (pane)
-                                            (equal (alist-get 'workspace_id pane)
-                                                   (alist-get 'workspace_id workspace)))
-                                          panes)))
-                      (cons workspace members)))
-                  (herdr-workspaces)))))
-
-(defun herdr--session-attachment-layout (layout)
-  "Return LAYOUT grouped for full-session attachment."
-  (if (not (eq herdr-attach-session-workspace-policy 'merge))
-      layout
-    (let ((by-label (make-hash-table :test #'equal))
-          groups)
-      (dolist (group layout)
-        (dolist (entry (cdr group))
-          (let* ((directory (herdr-entry-directory entry))
-                 (label (and directory (herdr-workspace-label directory)))
-                 (existing (gethash label by-label)))
-            (if existing
-                (setcdr existing (nconc (cdr existing) (list entry)))
-              (let ((merged (cons (car group) (list entry))))
-                (puthash label merged by-label)
-                (push merged groups))))))
-      (nreverse groups))))
+   (list (let ((terminals (mapcar #'herdr--terminal-entry
+                                  (cl-remove-if #'herdr--terminal-agent-p
+                                                (herdr-terminals)))))
+           (unless terminals
+             (user-error "Every terminal runs an agent; attach one of those"))
+           (herdr-read-entry
+            "Attach herdr terminal: "
+            (mapcar (lambda (entry) (cons '(kind . "herdr") entry)) terminals)))))
+  (herdr-attach-entry terminal))
 
 ;;;###autoload
-(defun herdr-attach-session (&optional session all takeover)
-  "Attach the agents of a herdr SESSION in editor workspace groups.
-`herdr-attach-session-workspace-policy' controls whether the groups
-mirror herdr workspaces or merge by editor workspace label.
-`herdr-workspace-open-function' opens each group, and every agent in it
-becomes a buffer there.  ALL attaches plain panes too.  Input ownership
-stays with herdr's own client unless TAKEOVER says otherwise, so the
-attached buffers start as a view of a session someone else is driving.
-A stopped SESSION is started first, as `herdr-start-server-if-needed'
-would.  Terminals Emacs already shows are left alone.  Returns the
-buffers it attached."
-  (interactive (list (herdr-read-session "Attach herdr session: ")
-                     current-prefix-arg
-                     nil))
-  (herdr-with-session session
-    (condition-case err
-        (herdr-start-server-if-needed)
-      (herdr-error (user-error "%s" (error-message-string err))))
-    (let ((herdr-attach-takeover takeover)
-          (buffers nil))
-      (dolist (group (herdr--session-attachment-layout
-                      (herdr-session-layout all)))
-        (let* ((workspace (car group))
-               (entries (cdr group))
-               (directory (herdr-entry-directory (car entries)))
-               (herdr-attach-session-workspace
-                (when herdr-workspace-open-function
-                  (funcall herdr-workspace-open-function workspace directory))))
-          (dolist (entry entries)
-            (unless (if-let* ((server-key (alist-get 'server_key entry)))
-                        (herdr-terminal-buffer (alist-get 'terminal_id entry) server-key)
-                      (herdr-terminal-buffer (alist-get 'terminal_id entry)))
-              (push (herdr-attach-entry entry) buffers)))))
-      (setq buffers (delq nil (nreverse buffers)))
-      (message "Attached %d terminal%s from %s"
-               (length buffers) (if (= (length buffers) 1) "" "s")
-               (or (herdr-session-name session) "the shared session"))
-      buffers)))
-
-;;;###autoload
-(defun herdr-jump (session)
-  "Jump to a running SESSION, whether or not Emacs already show it."
-  (interactive (list (herdr-read-entry "Jump to session: " (herdr-sessions))))
-  (herdr-visit session))
-
-(defun herdr--session-designator (name)
-  "Return the session designator NAME stands for."
-  (pcase name
-    ((or "shared" "default") 'shared)
-    ("emacs" 'emacs)
-    (_ name)))
-
-(defun herdr-available-sessions ()
-  "Return the sessions herdr reports running, the shared one first.
-A socket left on disk by a server that died is no session."
-  (cons 'shared
-        (delq nil
-              (mapcar (lambda (record)
-                        (and (alist-get 'running record)
-                             (not (equal (alist-get 'name record) "default"))
-                             (alist-get 'name record)))
-                      (condition-case nil (herdr-session-list) (herdr-error nil))))))
-
-(defun herdr-all-sessions ()
-  "Return every session Emacs may talk to, configured or merely running.
-`herdr-known-sessions' contributes the configured ones and
-`herdr-available-sessions' those herdr reports running.  Designators
-naming the same session appear once."
-  (let ((seen (make-hash-table :test #'equal))
-        (sessions nil))
-    (dolist (session (append (herdr-known-sessions) (herdr-available-sessions))
-                     (nreverse sessions))
-      (let ((name (or (herdr-session-name session) "")))
-        (unless (gethash name seen)
-          (puthash name t seen)
-          (push session sessions))))))
-
-(defun herdr-session-socket (session)
-  "Return the socket SESSION is served over."
-  (let ((herdr-socket-path nil)
-        (herdr-session session))
-    (herdr-socket-file)))
-
-(defun herdr-session-for-socket (server-key)
-  "Return the session SERVER-KEY is the server of, or nil when none is.
-Only a session name reaches the command line, so a terminal held by the
-server it answers on has to be said the other way round before it can be
-attached."
-  (when server-key
-    (let ((key (file-truename (expand-file-name server-key))))
-      (seq-find (lambda (session)
-                  (equal key (herdr-session-server-key session)))
-                (herdr-all-sessions)))))
-
-(defun herdr--session-cli (&rest args)
-  "Run `herdr session ARGS --json' and return what it prints, parsed.
-Signals `herdr-error' with herdr's own message when it refuses."
-  (unless (executable-find herdr-executable)
-    (signal 'herdr-error
-            (list (format "herdr executable not found: %s" herdr-executable))))
-  (with-temp-buffer
-    (let ((status (apply #'call-process herdr-executable nil '(t nil) nil
-                         "session" (append args '("--json")))))
-      (herdr--session-cli-result args status (string-trim (buffer-string))))))
-
-(defun herdr--session-cli-result (args status output)
-  "Return OUTPUT of `herdr session ARGS --json', which exited with STATUS, parsed.
-Signals `herdr-error' with herdr's own message when it refused."
-  (let ((result (and (string-prefix-p "{" output) (herdr--decode output))))
-    (when-let* ((err (alist-get 'error result)))
-      (signal 'herdr-error (list (alist-get 'message err))))
-    (unless (eq status 0)
-      (signal 'herdr-error
-              (list (format "herdr session %s failed: %s"
-                            (car args) (if (string-empty-p output) status output)))))
-    result))
-
-(defun herdr--session-cli-async (args callback errback)
-  "Run `herdr session ARGS --json' without waiting for it.
-CALLBACK is called with what it prints, parsed.  ERRBACK is called with
-the error instead, as `condition-case' would see it, when herdr cannot
-be run, refuses, or has not finished within `herdr-request-timeout'.
-The process, its stderr pipe and their buffers go on every outcome."
-  (if (not (executable-find herdr-executable))
-      (funcall errback (list 'herdr-error (format "herdr executable not found: %s"
-                                                  herdr-executable)))
-    (let ((buffer (generate-new-buffer " *herdr-session*" t))
-          (errors (generate-new-buffer " *herdr-session-errors*" t))
-          process timer done)
-      (let ((finish
-             (lambda (exited)
-               (unless done
-                 (setq done t)
-                 (when timer (cancel-timer timer))
-                 (let ((status (and exited (process-exit-status process)))
-                       (output (with-current-buffer buffer
-                                 (string-trim (buffer-string)))))
-                   (delete-process process)
-                   (when-let* ((pipe (get-buffer-process errors)))
-                     (delete-process pipe))
-                   (kill-buffer buffer)
-                   (kill-buffer errors)
-                   (if (not exited)
-                       (funcall errback '(herdr-error "Timed out waiting for herdr session"))
-                     (condition-case result
-                         (herdr--session-cli-result args status output)
-                       (error (funcall errback result))
-                       (:success (funcall callback result)))))))))
-        (condition-case err
-            (setq process (make-process
-                           :name "herdr-session"
-                           :buffer buffer
-                           :stderr errors
-                           :command (append (list herdr-executable "session")
-                                            args '("--json"))
-                           :connection-type 'pipe
-                           :noquery t
-                           :sentinel (lambda (proc _event)
-                                       (unless (process-live-p proc)
-                                         (funcall finish t))))
-                  timer (run-with-timer herdr-request-timeout nil finish nil))
-          (error
-           (when-let* ((pipe (get-buffer-process errors)))
-             (delete-process pipe))
-           (kill-buffer buffer)
-           (kill-buffer errors)
-           (funcall errback err)))))))
-
-(defun herdr-session-list ()
-  "Return the sessions herdr keeps, running or stopped, as alists.
-Inside a `herdr-prefetch-rounds' run the list is a lookup of the round,
-fetched without waiting."
-  (alist-get 'sessions
-             (if herdr--request-recording
-                 (herdr--round-lookup '(herdr-session-list) 'sessions
-                                      (lambda (callback errback)
-                                        (herdr--session-cli-async
-                                         '("list") callback errback)))
-               (herdr--session-cli "list"))))
-
-(defun herdr--session-record (name records)
-  "Return the record among RECORDS for the session NAME designates, or nil."
-  (let ((cli-name (or (herdr-session-name (herdr--session-designator name)) "default")))
-    (seq-find (lambda (record) (equal (alist-get 'name record) cli-name)) records)))
-
-(defun herdr-read-session (prompt &optional default predicate)
-  "Read a herdr session designator with PROMPT, offering DEFAULT.
-Each name is shown beside whether it runs and the socket it stands for,
-since that is what tells two sessions apart.  Sessions herdr keeps but
-has stopped are offered too.  PREDICATE, when given, keeps the names
-whose `herdr-session-list' record it accepts, nil for a session herdr
-keeps none of."
-  (let* ((records (condition-case nil (herdr-session-list) (herdr-error nil)))
-         (known (mapcar (lambda (session)
-                          (pcase session
-                            ((or 'nil 'shared) "shared")
-                            ('emacs "emacs")
-                            (name name)))
-                        (herdr-all-sessions)))
-         (kept (mapcar (lambda (record)
-                         (let ((name (alist-get 'name record)))
-                           (if (equal name "default") "shared" name)))
-                       records))
-         (default (pcase default
-                    ((or 'nil 'shared) "shared")
-                    ('emacs "emacs")
-                    (name name)))
-         (names (delete-dups (append known kept (list "shared" "emacs"))))
-         (names (if predicate
-                    (cl-remove-if-not
-                     (lambda (name)
-                       (funcall predicate (herdr--session-record name records)))
-                     names)
-                  names))
-         (default (and (member default names) default))
-         (width (apply #'max 0 (mapcar #'string-width names)))
-         (annotation
-          (lambda (name)
-            (let ((record (herdr--session-record name records)))
-              (concat (make-string (max 1 (- (+ width 2) (string-width name))) ?\s)
-                      (format "%-8s " (cond ((null record) "new")
-                                            ((alist-get 'running record) "running")
-                                            (t "stopped")))
-                      (abbreviate-file-name
-                       (herdr-session-socket (herdr--session-designator name)))))))
-         (table (lambda (string predicate action)
-                  (if (eq action 'metadata)
-                      `(metadata (category . herdr-session)
-                                 (annotation-function . ,annotation)
-                                 (display-sort-function . identity)
-                                 (cycle-sort-function . identity))
-                    (complete-with-action action names string predicate)))))
-    (herdr--session-designator
-     (completing-read (format-prompt prompt default) table
-                      nil nil nil nil default))))
-
-;;;###autoload
-(defun herdr-assign-project-session (session &optional root no-save)
-  "Route the project at ROOT to herdr SESSION.
-ROOT defaults to the current project.  The assignment is written to
-`herdr-state-file' unless NO-SAVE is non-nil, which a prefix argument
-asks for.  Projects nothing was assigned to take their session from
-`herdr-session-alist' and `herdr-session'."
-  (interactive
-   (let ((root (or (funcall herdr-project-root-function) default-directory)))
-     (list (herdr-read-session (format "Session for %s" (abbreviate-file-name root))
-                               (herdr-session-for root))
-           root
-           current-prefix-arg)))
-  (let ((root (or root (funcall herdr-project-root-function) default-directory)))
-    (herdr-assign-project root session no-save)
-    (message "%s runs in the %s herdr session%s"
-             (abbreviate-file-name root)
-             (or (herdr-session-name session) "shared")
-             (if no-save " for now" ""))
-    session))
-
-;;;; Session lifecycle
-
-(defvar herdr-session-change-hook nil
-  "Hook run after Emacs starts, stops or deletes a herdr session.")
-
-(defun herdr--session-label (session)
-  "Return the name herdr gives SESSION."
-  (or (herdr-session-name session) "default"))
-
-;;;###autoload
-(defun herdr-session-start (session &optional directory)
-  "Start the herdr server of SESSION, creating the session when herdr has none.
-The server is detached from Emacs, as `herdr-start-server' starts it,
-and runs in DIRECTORY, the home directory unless a prefix argument
-asks for another."
-  (interactive
-   (list (herdr-read-session "Start herdr session"
-                             nil (lambda (record)
-                                   (not (alist-get 'running record))))
-         (when current-prefix-arg
-           (read-directory-name "Run herdr server in: " "~/" nil t))))
-  (when (and (stringp session) (string-blank-p session))
-    (user-error "A herdr session needs a name"))
-  (herdr-with-session session
-    (cond
-     ((herdr-available-p)
-      (message "herdr session %s is already running" (herdr--session-label session)))
-     ((condition-case err
-          (herdr-start-server directory)
-        (herdr-error (user-error "%s" (error-message-string err))))
-      (run-hooks 'herdr-session-change-hook)
-      (message "Started herdr session %s" (herdr--session-label session)))
-     (t (user-error "Herdr session %s did not answer within %ss"
-                    (herdr--session-label session) herdr-server-start-timeout))))
-  session)
-
-;;;###autoload
-(defun herdr-session-attach (session)
-  "Attach herdr's own client to SESSION in an Emacs terminal buffer.
-The client shows the whole session as herdr draws it, starting the
-session when it is stopped.  A buffer already running the client is
-shown again rather than started twice."
-  (interactive (list (herdr-read-session "Attach herdr session")))
-  (let* ((name (herdr--session-label session))
-         (buffer (get-buffer-create (format "*herdr session: %s*" name))))
-    (unless (get-buffer-process buffer)
-      (setq buffer (herdr--terminal-exec buffer herdr-executable
-                                         (list "--session" name)))
-      (run-hooks 'herdr-session-change-hook))
-    (pop-to-buffer buffer)
-    buffer))
-
-;;;###autoload
-(defun herdr-session-attach-all (session)
-  "Attach herdr's client to SESSION and every agent of it as a buffer.
-`herdr-attach-session' attaches the agents, `herdr-session-attach' the
-client, which ends up shown."
-  (interactive (list (herdr-read-session "Attach herdr session and its agents")))
-  (herdr-attach-session session)
-  (herdr-session-attach session))
-
-;;;###autoload
-(defun herdr-session-stop (session)
-  "Stop the herdr server of SESSION, ending every pane it runs.
-herdr keeps the session, so `herdr-session-start' brings it back."
-  (interactive
-   (list (herdr-read-session "Stop herdr session" nil
-                             (lambda (record) (alist-get 'running record)))))
-  (let ((name (herdr--session-label session)))
-    (when (or (not (called-interactively-p 'any))
-              (yes-or-no-p (format "Stop herdr session %s and every pane in it? " name)))
-      (condition-case err
-          (herdr--session-cli "stop" name)
-        (herdr-error (user-error "%s" (error-message-string err))))
-      (run-hooks 'herdr-session-change-hook))))
-
-;;;###autoload
-(defun herdr-session-cold-restart (session directory)
-  "Stop SESSION's herdr server and start a fresh one in DIRECTORY.
-Unlike `herdr-restart-server', no pane survives: the new server shares
-nothing with the old one, its working directory and environment
-included."
-  (interactive
-   (list (herdr-read-session "Cold-restart herdr session" herdr-session
-                             (lambda (record) (alist-get 'running record)))
-         (read-directory-name "Run herdr server in: " "~/" nil t)))
-  (let ((name (herdr--session-label session)))
-    (when (or (not (called-interactively-p 'any))
-              (yes-or-no-p (format "Stop herdr session %s and every pane in it? " name)))
-      (herdr-session-stop session)
-      (herdr-with-session session
-        (let ((deadline (+ (float-time) herdr-server-start-timeout)))
-          (while (and (< (float-time) deadline) (herdr-available-p))
-            (sleep-for 0.1))))
-      (herdr-session-start session directory))))
-
-;;;###autoload
-(defun herdr-session-delete (session)
-  "Delete the stopped herdr SESSION and everything herdr kept for it."
-  (interactive
-   (list (herdr-read-session "Delete herdr session" nil
-                             (lambda (record)
-                               (and record (not (alist-get 'running record)))))))
-  (let ((name (herdr--session-label session)))
-    (when (or (not (called-interactively-p 'any))
-              (yes-or-no-p (format "Delete herdr session %s for good? " name)))
-      (condition-case err
-          (herdr--session-cli "delete" name)
-        (herdr-error (user-error "%s" (error-message-string err))))
-      (run-hooks 'herdr-session-change-hook))))
+(defun herdr-jump (entry)
+  "Jump to a running terminal ENTRY, whether or not Emacs already shows it."
+  (interactive (list (herdr-read-entry "Jump to: " (herdr-sessions))))
+  (herdr-visit entry))
 
 (provide 'herdr)
 ;;; herdr.el ends here

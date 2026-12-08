@@ -21,7 +21,7 @@
 
 (cl-defstruct (herdr-agent-session
                (:constructor herdr-agent--make-session))
-  key server terminal kind name requested-name agent-session project route workspace tab pane
+  key server terminal kind name requested-name agent-session project workspace pane
   buffer attachment-process state ownership cleanup adapter adapter-state)
 
 (defvar herdr-agent-harnesses
@@ -72,8 +72,6 @@ PROPERTIES must contain an `:arguments' action alist."
   "Agent keys keyed by terminal buffers.")
 (defvar herdr-agent--projects (make-hash-table :test #'equal)
   "Agent keys keyed by project roots.")
-(defvar herdr-agent--panes (make-hash-table :test #'equal)
-  "Terminal IDs keyed by server and pane.")
 (defvar herdr-agent--subscriptions (make-hash-table :test #'equal)
   "Terminal event subscription processes keyed by server.")
 
@@ -375,8 +373,7 @@ already has is its own, and is offered unchanged."
          (terminal (herdr-agent-session-terminal session))
          (key (cons server-key terminal))
          (project (herdr-agent--project (herdr-agent-session-project session)))
-         (buffer (herdr-agent-session-buffer session))
-         (pane (herdr-agent-session-pane session)))
+         (buffer (herdr-agent-session-buffer session)))
     (setf (herdr-agent-session-server session) server-key
           (herdr-agent-session-key session) key
           (herdr-agent-session-project session) project)
@@ -385,8 +382,6 @@ already has is its own, and is offered unchanged."
       (puthash project (cons key (delete key (gethash project herdr-agent--projects)))
                herdr-agent--projects))
     (when buffer (puthash buffer key herdr-agent--buffers))
-    (when pane
-      (puthash (cons server-key pane) terminal herdr-agent--panes))
     session))
 
 (defun herdr-agent--unregister (session)
@@ -394,15 +389,12 @@ already has is its own, and is offered unchanged."
   (let* ((key (herdr-agent-session-key session))
          (project (herdr-agent-session-project session))
          (buffer (herdr-agent-session-buffer session))
-         (pane (herdr-agent-session-pane session))
          (keys (delete key (gethash project herdr-agent--projects))))
     (remhash key herdr-agent--sessions)
     (if keys
         (puthash project keys herdr-agent--projects)
       (remhash project herdr-agent--projects))
     (when buffer (remhash buffer herdr-agent--buffers))
-    (when pane (remhash (cons (herdr-agent-session-server session) pane)
-                        herdr-agent--panes))
     (setf (herdr-agent-session-state session) 'stopped)
     session))
 
@@ -483,15 +475,6 @@ attachment this Emacs never took up the lifecycle of counts too."
            (unless (eq (herdr-agent-session-state session) 'starting)
              (herdr-agent-detach session))))))))
 
-(defun herdr-agent--route (session)
-  "Return the herdr session SESSION's terminal is reached through.
-The server SESSION was found on is what holds its terminal, so that is
-what names the route when the agent itself reported no session; only
-a server no session answers for falls back to the scope in hand."
-  (or (herdr-agent-session-route session)
-      (herdr-session-for-socket (herdr-agent-session-server session))
-      herdr-session))
-
 (defun herdr-agent--session-label (session)
   "Return the label SESSION's buffer and workspace open under.
 An agent launched without a name goes by its harness until it has one."
@@ -507,12 +490,10 @@ DISPLAY shows the buffer once attached."
   (let ((buffer
          (herdr-attach-terminal
           (herdr-agent-session-terminal session)
-          :session (herdr-agent--route session)
           :label (herdr-agent--session-label session)
           :directory (herdr-agent-session-project session)
           :takeover herdr-attach-takeover :display display
-          :agent (herdr-agent-session-kind session)
-          :pane (herdr-agent-session-pane session))))
+          :agent (herdr-agent-session-kind session))))
     (herdr-agent-claim-attachment session buffer (get-buffer-process buffer))))
 
 (defun herdr-agent-claim-attachment (session buffer process)
@@ -528,7 +509,6 @@ DISPLAY shows the buffer once attached."
         (unless (and (buffer-live-p buffer) (processp process) (process-live-p process))
           (signal 'herdr-error (list "terminal attachment did not return a buffer and process")))
         (herdr-claim-buffer buffer (herdr-agent-session-terminal session)
-                            (herdr-agent--route session)
                             (herdr-agent-session-kind session))
         (setf (herdr-agent-session-buffer session) buffer
               (herdr-agent-session-attachment-process session) process)
@@ -571,11 +551,8 @@ DISPLAY shows the buffer once attached."
           (herdr-agent-session-name session) (or (alist-get 'name agent) terminal)
           (herdr-agent-session-agent-session session) (alist-get 'agent_session agent)
           (herdr-agent-session-project session) (herdr-agent--project (herdr-entry-directory agent))
-          (herdr-agent-session-route session) (or (alist-get 'session agent)
-                                                  (herdr-agent-session-route session))
           (herdr-agent-session-workspace session) (alist-get 'workspace_id agent)
-          (herdr-agent-session-tab session) (alist-get 'tab_id agent)
-          (herdr-agent-session-pane session) (alist-get 'pane_id agent))
+          (herdr-agent-session-pane session) terminal)
     session))
 
 (defun herdr-agent--subscribe-if-live (server-key)
@@ -591,17 +568,13 @@ DISPLAY shows the buffer once attached."
   "Subscribe SERVER-KEY before creating startup resources."
   (herdr-agent-subscribe server-key))
 
-(cl-defun herdr-agent-adopt (agent &key session server-key (attach t) (display t))
-  "Adopt AGENT on SESSION, optionally deferring ATTACH.
-SESSION defaults to AGENT's session.  SERVER-KEY supports legacy callers
-without a session; session routing takes precedence.
-DISPLAY shows the attached buffer; nil keeps adoption driven by
-events from replacing whatever terminal is on screen."
-  (let* ((route (or session (alist-get 'session agent)))
-         (agent (if route (cons (cons 'session route) agent) agent))
-         (server-key (herdr-agent--canonical-server-key
-                      (if route (herdr-session-socket route)
-                        (or server-key (alist-get 'server_key agent) (herdr-server-key)))))
+(cl-defun herdr-agent-adopt (agent &key server-key (attach t) (display t))
+  "Adopt AGENT on SERVER-KEY, optionally deferring ATTACH.
+SERVER-KEY defaults to AGENT's, then to the server in scope.  DISPLAY
+shows the attached buffer; nil keeps adoption driven by events from
+replacing whatever terminal is on screen."
+  (let* ((server-key (herdr-agent--canonical-server-key
+                      (or server-key (alist-get 'server_key agent) (herdr-server-key))))
          (terminal (alist-get 'terminal_id agent)))
     (unless terminal
       (signal 'herdr-error (list "agent has no terminal_id")))
@@ -642,15 +615,11 @@ events from replacing whatever terminal is on screen."
   "Refresh SESSION from AGENT on SERVER-KEY."
   (let* ((key (herdr-agent-session-key session))
          (project (herdr-agent-session-project session))
-         (pane (herdr-agent-session-pane session))
          (keys (delete key (gethash project herdr-agent--projects))))
     (remhash key herdr-agent--sessions)
     (if keys
         (puthash project keys herdr-agent--projects)
       (remhash project herdr-agent--projects))
-    (when pane
-      (remhash (cons (herdr-agent-session-server session) pane)
-               herdr-agent--panes))
     (herdr-agent--apply-agent session agent server-key)
     (herdr-agent--register session)))
 
@@ -673,8 +642,7 @@ events from replacing whatever terminal is on screen."
                (when session
                  (herdr-agent--refresh-session session agent server-key))
                (catch 'done
-                 (dolist (target (delq nil (list (alist-get 'pane_id agent)
-                                                 (alist-get 'name agent))))
+                 (dolist (target (delq nil (list (alist-get 'name agent))))
                    (condition-case retry-error
                        (throw 'done (setq result (funcall function target)))
                      (herdr-api-error
@@ -723,9 +691,9 @@ record is taken up when it is."
          (session (or session
                       (herdr-agent--make-session
                        :server server-key :kind kind :name name
-                       :pane (alist-get 'pane_id agent)
+                       :pane (alist-get 'terminal_id agent)
                        :workspace (alist-get 'workspace_id agent)
-                       :tab (alist-get 'tab_id agent) :state 'starting))))
+                       :state 'starting))))
     (condition-case err
         (progn
           (herdr-agent--apply-agent
@@ -822,85 +790,66 @@ returns without waiting for the agent to be ready, as in
   (let* ((project-root (or project-root
                            (funcall herdr-project-root-function)
                            default-directory))
-         (project-session (and (not server-key) (herdr-session-for project-root)))
-         (server-key (if server-key
-                         (herdr-agent--canonical-server-key server-key)
-                       (herdr-with-session project-session
-                         (herdr-agent--canonical-server-key (herdr-server-key))))))
-    (herdr-with-session project-session
-      (unless (or (herdr-agent--blank-name-p name)
-                  (herdr-agent--name-valid-p name))
-        (user-error "Invalid Herdr agent name: %s" name))
-      (herdr-agent--with-server server-key
-        (herdr-start-server-if-needed)
-        (when-let* ((existing (herdr-agent-find server-key nil)))
-          (herdr-agent-detach existing)
-          (unless (eq (herdr-agent-session-state existing) 'stopped)
-            (signal 'herdr-error (list "agent cleanup is still pending"))))
-        (herdr-agent--subscribe-before-start server-key)
-        (let* ((name (unless (herdr-agent--blank-name-p name)
-                       (herdr-agent--available-name name server-key)))
-               (session (herdr-agent--make-session
-                         :server server-key :kind kind :name name :requested-name name
-                         :project (herdr-agent--project project-root) :state 'starting)))
-          (condition-case err
-              (let* ((env (herdr-agent--run-adapter session :prepare))
-                     (args (or (herdr-agent--run-adapter session :arguments args)
-                               args))
-                     (agent (herdr--terminal-entry
-                             (herdr-api-terminal-run
-                              :argv (cons kind args) :name name :cwd project-root
-                              :env env :no-parent t
-                              :labels `((ws . ,(or workspace
-                                                   (herdr-workspace-label project-root))))))))
-                (setf (herdr-agent-session-ownership session)
-                      (list :terminal (alist-get 'terminal_id agent)))
-                (herdr-agent--take-up kind name agent :server-key server-key
-                                      :attach attach :session session
-                                      :timeout-ms timeout-ms :wait wait))
-            (error
-             (herdr-agent--rollback session)
-             (signal (car err) (cdr err)))))))))
+         (server-key (herdr-agent--canonical-server-key
+                      (or server-key (herdr-server-key)))))
+    (unless (or (herdr-agent--blank-name-p name)
+                (herdr-agent--name-valid-p name))
+      (user-error "Invalid Herdr agent name: %s" name))
+    (herdr-agent--with-server server-key
+      (herdr-start-server-if-needed)
+      (when-let* ((existing (herdr-agent-find server-key nil)))
+        (herdr-agent-detach existing)
+        (unless (eq (herdr-agent-session-state existing) 'stopped)
+          (signal 'herdr-error (list "agent cleanup is still pending"))))
+      (herdr-agent--subscribe-before-start server-key)
+      (let* ((name (unless (herdr-agent--blank-name-p name)
+                     (herdr-agent--available-name name server-key)))
+             (session (herdr-agent--make-session
+                       :server server-key :kind kind :name name :requested-name name
+                       :project (herdr-agent--project project-root) :state 'starting)))
+        (condition-case err
+            (let* ((env (herdr-agent--run-adapter session :prepare))
+                   (args (or (herdr-agent--run-adapter session :arguments args)
+                             args))
+                   (agent (herdr--terminal-entry
+                           (herdr-api-terminal-run
+                            :argv (cons kind args) :name name :cwd project-root
+                            :env env :no-parent t
+                            :labels `((ws . ,(or workspace
+                                                 (herdr-workspace-label project-root))))))))
+              (setf (herdr-agent-session-ownership session)
+                    (list :terminal (alist-get 'terminal_id agent)))
+              (herdr-agent--take-up kind name agent :server-key server-key
+                                    :attach attach :session session
+                                    :timeout-ms timeout-ms :wait wait))
+          (error
+           (herdr-agent--rollback session)
+           (signal (car err) (cdr err))))))))
 
 (defun herdr-agent-attach-entry (entry)
   "Attach supported agent ENTRY through the generic lifecycle root."
   (when (and (herdr-agent--harness (alist-get 'agent entry) t)
              (alist-get 'terminal_id entry))
     (herdr-agent-session-buffer
-     (herdr-agent-adopt entry :session (or (alist-get 'session entry) herdr-session)))))
+     (herdr-agent-adopt entry))))
 
-(defun herdr-agent--index-pane (server-key pane)
-  "Update SERVER-KEY's pane mapping from PANE."
-  (let ((server-key (herdr-agent--canonical-server-key server-key)))
-    (when-let* ((pane-id (alist-get 'pane_id pane))
-                (terminal (alist-get 'terminal_id pane)))
-      (puthash (cons server-key pane-id) terminal herdr-agent--panes)
-      (when-let* ((session (herdr-agent-find server-key terminal)))
-        (setf (herdr-agent-session-pane session) pane-id
-              (herdr-agent-session-workspace session) (alist-get 'workspace_id pane)
-              (herdr-agent-session-tab session) (alist-get 'tab_id pane)))
-      terminal)))
+(defun herdr-agent--index-entry (server-key entry)
+  "Update the session of ENTRY's terminal on SERVER-KEY from ENTRY."
+  (when-let* ((session (herdr-agent-find server-key (alist-get 'terminal_id entry))))
+    (setf (herdr-agent-session-workspace session) (alist-get 'workspace_id entry))))
 
-(defun herdr-agent--release-pane (server-key pane-id)
-  "Detach the session currently mapped to PANE-ID on SERVER-KEY."
-  (let* ((server-key (herdr-agent--canonical-server-key server-key))
-         (key (cons server-key pane-id))
-         (terminal (gethash key herdr-agent--panes))
-         (session (and terminal (herdr-agent-find server-key terminal))))
-    (if session
-        (progn
-          (herdr-agent-detach session)
-          (when (eq (herdr-agent-session-state session) 'stopped)
-            (remhash key herdr-agent--panes)))
-      (remhash key herdr-agent--panes))))
+(defun herdr-agent--release-terminal (server-key terminal)
+  "Detach the session of TERMINAL on SERVER-KEY, if one holds it."
+  (when-let* ((session (herdr-agent-find server-key terminal)))
+    (herdr-agent-detach session)))
 
 (defun herdr-agent--handle-event (server-key type record)
   "Apply event TYPE about terminal RECORD to SERVER-KEY's indexes."
   (setq server-key (herdr-agent--canonical-server-key server-key))
   (let ((entry (herdr--terminal-entry record)))
     (if (member type '("finished" "removed" "lost"))
-        (herdr-agent--release-pane server-key (alist-get 'pane_id entry))
-      (herdr-agent--index-pane server-key entry))
+        (herdr-agent--release-terminal server-key (alist-get 'terminal_id entry))
+      (herdr-agent--index-entry server-key entry))
     (run-hook-with-args 'herdr-agent-event-functions server-key type entry)))
 
 (defun herdr-agent-subscribe (server-key)
@@ -923,57 +872,28 @@ returns without waiting for the agent to be ready, as in
           (signal 'herdr-error (list "subscription did not return a live process")))
         (puthash server-key process herdr-agent--subscriptions)))))
 
-;;;; Handoffs
+;;;; Reconnecting
 
-(defcustom herdr-handoff-timeout 30
-  "Seconds a herdr server that went away has to come back.
-A live handoff replaces a server in well under a second.  For this long
+(defcustom herdr-reconnect-timeout 30
+  "Seconds a herdr-core server that went away has to come back.
+A restart replaces the core in well under a second.  For this long
 after a server ends its subscriptions, Emacs waits for one to answer on
-the same socket and carries its terminals over to it."
+the same socket and follows its events again."
   :type 'number
   :group 'herdr)
 
-(defvar herdr-agent-handoff-functions nil
-  "Functions called with a server key and the terminals it renumbered.
-They run once a server that went away answers again.  The renames are
-an alist from each old terminal id to its new one, empty when the
-server kept them.")
+(defvar herdr-agent-reconnect-functions nil
+  "Functions called with a server key once a server that went away answers.")
 
-(defvar herdr-agent--handoffs (make-hash-table :test #'equal)
+(defvar herdr-agent--reconnects (make-hash-table :test #'equal)
   "Timers waiting for a server that went away, keyed by server.")
 
-(defun herdr-agent--index-panes (server-key)
-  "Index every pane SERVER-KEY reports."
-  (dolist (pane (herdr-agent--with-server server-key (herdr-panes)))
-    (herdr-agent--index-pane server-key pane)))
-
-(defun herdr-agent--server-panes (server-key)
-  "Return SERVER-KEY's indexed panes as an alist of pane to terminal."
-  (let (panes)
-    (maphash (lambda (key terminal)
-               (when (equal (car key) server-key)
-                 (push (cons (cdr key) terminal) panes)))
-             herdr-agent--panes)
-    panes))
-
-(defun herdr-agent--installed-executable ()
-  "Return the herdr binary installed now, its symlinks resolved, or nil.
-`bin/herdr-yield' stands in for the herdr it runs."
-  (when-let* ((program (if (equal (file-name-nondirectory herdr-executable)
-                                  "herdr-yield")
-                           (or (getenv "HERDR_YIELD_BIN") "herdr")
-                         herdr-executable))
-              (found (executable-find program)))
-    (file-truename found)))
-
 (defun herdr-agent--server-lost (server-key)
-  "Wait for a server to answer on SERVER-KEY again, then carry its terminals over.
-The panes indexed now are what the terminals are found by afterwards.
-Gives up after `herdr-handoff-timeout' seconds."
+  "Wait for a server to answer on SERVER-KEY again, then follow it again.
+Gives up after `herdr-reconnect-timeout' seconds."
   (let ((server-key (herdr-agent--canonical-server-key server-key)))
-    (unless (gethash server-key herdr-agent--handoffs)
-      (let ((deadline (+ (float-time) herdr-handoff-timeout))
-            (panes (herdr-agent--server-panes server-key))
+    (unless (gethash server-key herdr-agent--reconnects)
+      (let ((deadline (+ (float-time) herdr-reconnect-timeout))
             (asking nil)
             (timer nil))
         (setq timer
@@ -983,130 +903,69 @@ Gives up after `herdr-handoff-timeout' seconds."
                  (cond
                   ((> (float-time) deadline)
                    (cancel-timer timer)
-                   (remhash server-key herdr-agent--handoffs))
+                   (remhash server-key herdr-agent--reconnects))
                   ((not asking)
                    (setq asking t)
                    (herdr-agent--with-server server-key
                      (herdr-request-async
-                      "ping" nil
+                      "server.status" nil
                       (lambda (_)
-                        (when (eq (gethash server-key herdr-agent--handoffs) timer)
+                        (when (eq (gethash server-key herdr-agent--reconnects) timer)
                           (cancel-timer timer)
-                          (remhash server-key herdr-agent--handoffs)
-                          (herdr-agent--server-back server-key panes)))
+                          (remhash server-key herdr-agent--reconnects)
+                          (herdr-agent--server-back server-key)))
                       (lambda (_) (setq asking nil))
                       1)))))))
-        (puthash server-key timer herdr-agent--handoffs)))))
+        (puthash server-key timer herdr-agent--reconnects)))))
 
-(defun herdr-agent--server-back (server-key panes)
-  "Carry SERVER-KEY's terminals over from PANES, its panes before it went away.
-PANES is an alist of pane to terminal; a pane answering with another
-terminal now is one a live handoff renumbered."
+(defun herdr-agent--server-back (server-key)
+  "Follow SERVER-KEY's events again now that it answers."
   (condition-case err
-      (let ((current (herdr-agent--with-server server-key (herdr-panes)))
-            renames)
-        (dolist (pane current)
-          (let ((old (cdr (assoc (alist-get 'pane_id pane) panes)))
-                (new (alist-get 'terminal_id pane)))
-            (when (and old new (not (equal old new)))
-              (push (cons old new) renames))))
-        (herdr-agent--rename-terminals server-key renames)
-        (dolist (pane panes)
-          (remhash (cons server-key (car pane)) herdr-agent--panes))
-        (dolist (pane current)
-          (herdr-agent--index-pane server-key pane))
+      (progn
         (herdr-agent--subscribe-if-live server-key)
-        (run-hook-with-args 'herdr-agent-handoff-functions server-key renames))
+        (run-hook-with-args 'herdr-agent-reconnect-functions server-key))
     (herdr-error
      (message "herdr: lost %s: %s"
               (abbreviate-file-name server-key) (error-message-string err)))))
 
-(defun herdr-agent--rename-terminals (server-key renames)
-  "Move SERVER-KEY's sessions and buffers to the terminal ids in RENAMES.
-RENAMES is an alist from each old terminal id to its new one."
-  (let (moved)
-    (maphash (lambda (key session)
-               (when-let* (((equal (car key) server-key))
-                           (new (cdr (assoc (cdr key) renames))))
-                 (push (cons session new) moved)))
-             herdr-agent--sessions)
-    (pcase-dolist (`(,session . ,new) moved)
-      (let ((old (herdr-agent-session-key session))
-            (project (herdr-agent-session-project session)))
-        (remhash old herdr-agent--sessions)
-        (when project
-          (puthash project (delete old (gethash project herdr-agent--projects))
-                   herdr-agent--projects))
-        (setf (herdr-agent-session-terminal session) new)
-        (herdr-agent--register session))))
-  (herdr-retarget-terminals server-key renames))
-
 ;;;###autoload
-(defun herdr-restart-server (&optional session)
-  "Replace SESSION's herdr server with a fresh one, keeping its panes running.
-herdr hands every pane's process over to a server started from the
-herdr installed now, so a restart picks up an update without ending an
-agent, and attachments reconnect to their panes.  SESSION defaults to
-the session in scope; it is read when more than one session runs, or
-with \\[universal-argument]."
-  (interactive
-   (list (when (or current-prefix-arg
-                   (cdr (seq-filter (lambda (record) (alist-get 'running record))
-                                    (ignore-error herdr-error (herdr-session-list)))))
-           (herdr-read-session "Restart herdr session" herdr-session
-                               (lambda (record) (alist-get 'running record))))))
-  (herdr-with-session session
-    (let ((server (herdr-server-key))
-          (name (or (herdr-session-name) "default")))
-      (herdr-agent--index-panes server)
-      (herdr-request-async
-       "server.live_handoff"
-       (herdr--params `((import_exe . ,(herdr-agent--installed-executable))))
-       (lambda (_) (herdr-agent--server-lost server))
-       (lambda (err)
-         (message "herdr: restarting %s failed: %s" name (error-message-string err)))
-       herdr-handoff-timeout))))
-
-;;;###autoload
-(defun herdr-session-restart (session)
-  "Replace running SESSION's herdr server, read, as `herdr-restart-server' does."
-  (interactive
-   (list (herdr-read-session "Restart herdr session" herdr-session
-                             (lambda (record) (alist-get 'running record)))))
-  (herdr-restart-server session))
+(defun herdr-restart-server ()
+  "Restart the herdr-core server, keeping its terminals running.
+Attachments reconnect to their terminals once it answers again."
+  (interactive)
+  (herdr-request-async
+   "server.restart" nil
+   #'ignore
+   (lambda (err)
+     (message "herdr: restarting failed: %s" (error-message-string err)))
+   herdr-reconnect-timeout))
 
 ;;;###autoload
 (defun herdr-update ()
-  "Update herdr and hand every running server over to the new release.
-`herdr update --handoff' runs in a buffer that takes its questions.
-Panes keep their processes, and attachments reconnect to them once
-their server answers again."
+  "Update herdr-core and restart it on the new release.
+`hc update' runs in a buffer that takes its questions.  Terminals keep
+their processes, and attachments reconnect to them once the core
+answers again."
   (interactive)
-  (let ((servers (seq-filter (lambda (server)
-                               (condition-case nil
-                                   (progn (herdr-agent--index-panes server) t)
-                                 (herdr-error nil)))
-                             (delete-dups (mapcar #'herdr-session-server-key
-                                                  (herdr-all-sessions)))))
-        (buffer (get-buffer-create "*herdr-update*")))
+  (let ((buffer (get-buffer-create "*herdr-update*")))
     (when (get-buffer-process buffer)
       (user-error "Already updating herdr"))
     (with-current-buffer buffer
       (let ((inhibit-read-only t)) (erase-buffer)))
-    (let ((process (get-buffer-process
-                    (make-comint-in-buffer "herdr-update" buffer herdr-executable nil
-                                           "update" "--handoff"))))
+    (let* ((process-environment (herdr-process-environment))
+           (process (get-buffer-process
+                     (make-comint-in-buffer "herdr-update" buffer herdr-executable nil
+                                            "update"))))
       (add-function :after (process-sentinel process)
                     (lambda (process _event)
-                      (unless (process-live-p process)
-                        (mapc #'herdr-agent--server-lost servers)
-                        (unless (zerop (process-exit-status process))
-                          (message "herdr: update failed; see %s"
-                                   (buffer-name buffer)))))))
+                      (unless (or (process-live-p process)
+                                  (zerop (process-exit-status process)))
+                        (message "herdr: update failed; see %s"
+                                 (buffer-name buffer))))))
     (pop-to-buffer buffer)))
 
 (defun herdr-agent-detach (session)
-  "Detach SESSION's Emacs resources without terminating its herdr pane."
+  "Detach SESSION's Emacs resources without terminating its herdr terminal."
   (unless (eq (herdr-agent-session-state session) 'stopped)
     (setf (herdr-agent-session-state session) 'detaching)
     (when-let* ((buffer (herdr-agent-session-buffer session))
@@ -1623,26 +1482,17 @@ through a viewer."
   "Send TEXT directly to TARGET's terminal as typed input."
   (herdr-terminal-send text (herdr-agent--held-buffer target)))
 
-(defun herdr-agent--with-pane (target function)
-  "Call FUNCTION with the pane TARGET's agent runs in, on TARGET's server."
-  (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
-    (herdr-agent--with-server server-key
-      (herdr-agent--call-with-request-target
-       server-key terminal
-       (lambda (request-target)
-         (funcall function
-                  (if-let* ((session (herdr-agent-find server-key terminal)))
-                      (herdr-agent-session-pane session)
-                    (alist-get 'pane_id
-                               (herdr-agent-get request-target)))))))))
-
 (defun herdr-agent-paste (target text)
   "Paste TEXT into TARGET's terminal, without submitting it."
   (herdr-terminal-paste text (herdr-agent--held-buffer target)))
 
 (defun herdr-agent-run (target text)
-  "Type TEXT into TARGET's pane and submit it, as `herdr-pane-run' does."
-  (herdr-agent--with-pane target (lambda (pane) (herdr-pane-run pane text))))
+  "Type TEXT into TARGET's terminal and submit it, as `herdr-terminal-submit' does."
+  (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
+    (herdr-agent--with-server server-key
+      (herdr-agent--call-with-request-target
+       server-key terminal
+       (lambda (request-target) (herdr-terminal-submit request-target text))))))
 
 (defun herdr-agent-read (target)
   "Return TARGET's current screen text with ANSI escapes stripped."
@@ -1996,9 +1846,9 @@ groups buffers its own way answers for itself."
 Herdr forgets an agent's name and title when its server restarts or
 hands off, while the harness session the agent runs keeps its id.  The
 title each named agent shows is kept here under that id and given back
-once the agent turns up nameless.  Nil keeps the file beside
-`herdr-state-file'."
-  :type '(choice (const :tag "Beside herdr-state-file" nil) file)
+once the agent turns up nameless.  Nil keeps the file in the herdr
+directory of `user-emacs-directory'."
+  :type '(choice (const :tag "In user-emacs-directory" nil) file)
   :group 'herdr)
 
 (defvar herdr-agent--stored-names nil
@@ -2010,9 +1860,7 @@ once the agent turns up nameless.  Nil keeps the file beside
 (defun herdr-agent--names-file ()
   "Return the file kept names live in, or nil when nothing is kept."
   (or herdr-agent-names-file
-      (and herdr-state-file
-           (expand-file-name "agent-names.eld"
-                             (file-name-directory herdr-state-file)))))
+      (locate-user-emacs-file "herdr/agent-names.eld")))
 
 (defun herdr-agent--stored-names ()
   "Return the kept titles, keyed by harness session."
@@ -3018,7 +2866,7 @@ Codex, whose arrows and return then go to the terminal in insert state."
 (defun herdr-agent-let-go (target)
   "Let go of agent TARGET, returning non-nil when Emacs held it.
 Its Emacs session detaches and the buffer showing its terminal goes;
-the pane runs on."
+the terminal runs on."
   (let ((session (ignore-error user-error (herdr-agent-resolve-session target)))
         (buffer (herdr-terminal-buffer (cdr target) (car target))))
     (when session (herdr-agent-detach session))
@@ -3031,15 +2879,15 @@ the pane runs on."
       (user-error "No herdr agent is attached to %s" (buffer-name))))
 
 (defun herdr-agent-detach-here ()
-  "Let go of the agent whose terminal this is, leaving its pane running."
+  "Let go of the agent whose terminal this is, leaving the terminal running."
   (interactive)
   (let* ((target (herdr-agent--here))
          (label (herdr-message--target-label target)))
     (herdr-agent-let-go target)
-    (message "Detached %s, its pane left running" label)))
+    (message "Detached %s, its terminal left running" label)))
 
 (defun herdr-agent-close-here ()
-  "Close the pane of the agent whose terminal this is, after confirmation."
+  "Close the terminal of the agent whose terminal this is, after confirmation."
   (interactive)
   (let* ((target (herdr-agent--here))
          (label (herdr-message--target-label target)))
