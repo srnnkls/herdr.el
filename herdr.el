@@ -144,7 +144,7 @@ workspace it belongs to."
       (pane_id . ,address)
       (tab_id . ,address)
       (workspace_id . ,(alist-get 'ws labels))
-      (name . ,(alist-get 'name terminal))
+      (name . ,(or (alist-get 'name labels) (alist-get 'name terminal)))
       (agent . ,agent)
       (display_agent . ,agent)
       (title . ,(alist-get 'title status))

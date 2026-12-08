@@ -422,31 +422,18 @@ Bind it around a lookup to learn whether the answer is one to keep.")
 
 (defun herdr--read-method-p (method)
   "Return non-nil when METHOD only reads herdr's state."
-  (or (member method '("ping" "session.snapshot"))
+  (or (member method '("server.status" "terminal.get" "terminal.read"))
       (string-suffix-p ".list" method)))
 
 (defconst herdr--write-methods
-  '("agent.focus" "agent.prompt" "agent.rename" "agent.send_keys" "agent.start"
-    "agent.view.clear" "agent.view.set"
-    "client.window_title.clear" "client.window_title.set" "client_shell.surface.set"
-    "command.invoke" "events.subscribe" "integration.install" "integration.uninstall"
-    "layout.apply" "layout.set_split_ratio" "notification.show"
-    "pane.clear" "pane.clear_agent_authority" "pane.close" "pane.edit_scrollback"
-    "pane.focus" "pane.focus_direction" "pane.input.set" "pane.link.activate"
-    "pane.move" "pane.release_agent" "pane.rename" "pane.report_agent"
-    "pane.report_agent_session" "pane.report_metadata" "pane.resize" "pane.scroll"
-    "pane.send_input" "pane.send_keys" "pane.send_text" "pane.split" "pane.swap"
-    "pane.zoom"
-    "plugin.action.invoke" "plugin.disable" "plugin.enable" "plugin.link"
-    "plugin.pane.close" "plugin.pane.focus" "plugin.pane.open" "plugin.unlink"
-    "popup.close" "product_announcement.dismiss" "release_notes.dismiss"
-    "server.live_handoff" "server.reload_agent_manifests" "server.reload_config"
-    "server.ssh_agent.register" "server.stop"
-    "tab.close" "tab.create" "tab.focus" "tab.move" "tab.rename"
-    "workspace.close" "workspace.create" "workspace.focus" "workspace.move"
-    "workspace.move_block" "workspace.rename" "workspace.report_metadata"
-    "worktree.create" "worktree.open" "worktree.remove")
-  "The herdr methods herdr.el sends that change herdr's state.")
+  '("doc.set" "events.subscribe" "file.edit" "file.write"
+    "machine.add" "machine.connect" "machine.rename" "machine.rm"
+    "server.restart" "server.stop"
+    "terminal.attach" "terminal.interrupt" "terminal.keep" "terminal.keys"
+    "terminal.kill" "terminal.label" "terminal.put" "terminal.put_abort"
+    "terminal.put_begin" "terminal.put_chunk" "terminal.put_finish"
+    "terminal.rm" "terminal.run" "terminal.send")
+  "The herdr-core methods that change its state.")
 
 (defun herdr--lookup-method-p (method)
   "Return non-nil when a round records METHOD as a lookup, not a write.

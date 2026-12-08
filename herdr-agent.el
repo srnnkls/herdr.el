@@ -950,10 +950,11 @@ returns without waiting for the agent to be ready, as in
               (puthash server-key candidates herdr-agent--subscriptions)
               (herdr-agent--with-server server-key
                 (herdr-request-async
-                 "pane.list" nil
+                 "terminal.list" nil
                  (lambda (result)
-                   (dolist (pane (alist-get 'panes result))
-                     (herdr-agent--index-pane server-key pane)))
+                   (dolist (terminal (alist-get 'terminals result))
+                     (herdr-agent--index-pane server-key
+                                              (herdr--terminal-entry terminal))))
                  #'ignore))
               candidates)
           (error
@@ -1534,106 +1535,75 @@ The agents are the ones `herdr-agent-list' returns.  ERRBACK is called
 with the error instead when herdr cannot be reached or refuses."
   (herdr-agent--with-server (or server-key (herdr-server-key))
     (herdr-request-async
-     "agent.list" nil
-     (lambda (result) (funcall callback (append (alist-get 'agents result) nil)))
+     "terminal.list" nil
+     (lambda (result)
+       (funcall callback
+                (mapcar #'herdr--terminal-entry
+                        (cl-remove-if-not #'herdr--terminal-agent-p
+                                          (alist-get 'terminals result)))))
      errback)))
 
 (defun herdr-agent-switch (target)
-  "Focus TARGET in herdr and show its terminal buffer."
+  "Show TARGET's terminal buffer, attaching it first when none shows it."
   (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
     (prog1
         (herdr-agent--with-server server-key
           (herdr-agent--call-with-request-target
            server-key terminal
            (lambda (request-target)
-             (herdr-api-agent-focus request-target)
              (if-let* ((buffer (herdr-terminal-buffer terminal server-key)))
                  (herdr-display-buffer buffer)
                (when-let* ((agent (herdr-agent-get request-target)))
                  (herdr-attach-entry (cons (cons 'server_key server-key) agent)))))))
       (herdr--record-session-target (cons server-key terminal)))))
 
-(defconst herdr-agent-metadata-source "herdr-agent"
-  "The source an agent's title is reported to herdr under.")
-
 (defun herdr-agent-rename-async (target title callback &optional errback)
   "Rename TARGET to TITLE as `herdr-agent-rename' does, without waiting.
-CALLBACK is called with herdr's answer to the rename.  ERRBACK is
-called with the error instead when herdr cannot be reached or refuses."
-  (condition-case target-name
-      (cons (herdr-agent--rename-name-and-tokens title)
+CALLBACK is called with the relabelled terminal.  ERRBACK is called with
+the error instead when herdr-core cannot be reached or refuses."
+  (condition-case target-labels
+      (cons (herdr-agent--rename-labels title)
             (herdr-agent--public-target target))
-    (user-error (when errback (funcall errback target-name)))
+    (user-error (when errback (funcall errback target-labels)))
     (:success
-     (pcase-let ((`((,name . ,tokens) ,server-key . ,terminal) target-name))
+     (pcase-let ((`(,labels ,server-key . ,terminal) target-labels))
        (herdr-agent--with-server server-key
          (herdr-request-async
-          "agent.rename"
-          `((target . ,(herdr-agent--request-target server-key terminal))
-            (name . ,name))
-          (lambda (answer)
-            (herdr-agent--report-title-async server-key terminal tokens)
-            (funcall callback answer))
-          errback))))))
-
-(defun herdr-agent--report-title-async (server-key terminal tokens)
-  "Report TOKENS as the title tokens of TERMINAL on SERVER-KEY, without waiting.
-A report herdr does not take is dropped, as `herdr-agent-rename' drops
-it."
-  (let ((report
-         (lambda (pane)
-           (when pane
-             (herdr-agent--with-server server-key
-               (herdr-request-async
-                "pane.report_metadata"
-                `((pane_id . ,pane)
-                  (source . ,herdr-agent-metadata-source)
-                  (tokens . ,tokens))
-                #'ignore #'ignore))))))
-    (if-let* ((session (herdr-agent-find server-key terminal)))
-        (funcall report (herdr-agent-session-pane session))
-      (herdr-agent--with-server server-key
-        (herdr-request-async
-         "agent.get" `((target . ,(herdr-agent--request-target server-key terminal)))
-         (lambda (result)
-           (funcall report (alist-get 'pane_id (alist-get 'agent result))))
-         #'ignore)))))
+          "terminal.label"
+          `((terminal . ,(herdr-agent--request-target server-key terminal))
+            (labels . ,labels))
+          callback errback))))))
 
 (defun herdr-agent-rename (target title)
-  "Rename TARGET to TITLE, which herdr takes as its slug.
-TITLE goes to the pane's `title' token as typed, for
-`herdr-agent-entry-title' to show; a TITLE that is its own slug clears
-the token.  A renamed branch stops being one to `herdr-agent-branch-of'.
-Inside a `herdr-prefetch-rounds' run the rename goes out after the run
-through `herdr-agent-rename-async', and nil is returned."
+  "Rename TARGET to TITLE, labelling its terminal with TITLE's slug.
+TITLE goes to the `title' label as typed, for `herdr-agent-entry-title'
+to show; a TITLE that is its own slug clears the label.  A renamed
+branch stops being one to `herdr-agent-branch-of'.  Inside a
+`herdr-prefetch-rounds' run the rename goes out after the run through
+`herdr-agent-rename-async', and nil is returned."
   (if herdr--request-recording
       (herdr--after-run (list 'herdr-agent-rename target title)
                         (lambda ()
                           (herdr-agent-rename-async target title #'ignore #'ignore)))
-    (pcase-let* ((`(,name . ,tokens) (herdr-agent--rename-name-and-tokens title))
-                 (`(,server-key . ,terminal) (herdr-agent--public-target target)))
-      (prog1 (herdr-agent--with-server server-key
-               (herdr-agent--call-with-request-target
-                server-key terminal
-                (lambda (request-target)
-                  (herdr-api-agent-rename request-target :name name))))
-        (ignore-error herdr-error
-          (herdr-agent--with-pane
-           target
-           (lambda (pane)
-             (herdr-api-pane-report-metadata
-              pane herdr-agent-metadata-source :tokens tokens))))))))
+    (pcase-let ((labels (herdr-agent--rename-labels title))
+                (`(,server-key . ,terminal) (herdr-agent--public-target target)))
+      (herdr-agent--with-server server-key
+        (herdr-agent--call-with-request-target
+         server-key terminal
+         (lambda (request-target)
+           (herdr-api-terminal-label labels request-target)))))))
 
-(defun herdr-agent--rename-name-and-tokens (title)
-  "Return (NAME . TOKENS) for renaming an agent to TITLE.
-NAME is TITLE's slug.  TOKENS report the trimmed TITLE as the pane's
-`title' token, or clear it when TITLE is its own slug, and clear
-`branch_of'.  Signal `user-error' when TITLE has no slug."
+(defun herdr-agent--rename-labels (title)
+  "Return the labels renaming an agent to TITLE sets.
+The `name' label is TITLE's slug.  The `title' label is the trimmed
+TITLE, or cleared when TITLE is its own slug, and `branch_of' is
+cleared.  Signal `user-error' when TITLE has no slug."
   (let ((name (or (herdr-agent-name-slug title)
                   (user-error "No agent name in %S" title)))
         (title (string-trim title)))
-    (cons name `((title . ,(if (equal name title) :null title))
-                 (branch_of . :null)))))
+    `((name . ,name)
+      (title . ,(if (equal name title) "" title))
+      (branch_of . ""))))
 
 (defun herdr-agent-branch-of (entry)
   "Return the title of the agent ENTRY was branched from, or nil.
@@ -1650,10 +1620,9 @@ A branch counts as one until it is renamed."
 It goes by `herdr-agent-branch-title' and answers PARENT to
 `herdr-agent-branch-of' until it is renamed."
   (herdr-agent--with-server (herdr-agent-session-server session)
-    (herdr-api-pane-report-metadata
-     (herdr-agent-session-pane session) herdr-agent-metadata-source
-     :tokens `((title . ,(herdr-agent-branch-title parent))
-               (branch_of . ,parent)))))
+    (herdr-api-terminal-label `((title . ,(herdr-agent-branch-title parent))
+                                (branch_of . ,parent))
+                              (herdr-agent-session-terminal session))))
 
 (defun herdr-agent-status (target)
   "Return the status of TARGET."
@@ -1668,25 +1637,20 @@ It goes by `herdr-agent-branch-title' and answers PARENT to
                      (herdr-agent--run-adapter session :status)))))))))
 
 (defun herdr-agent-stop (target)
-  "Stop TARGET by closing its pane."
+  "Stop TARGET by ending and removing its terminal."
   (unless target
     (user-error "An agent target is required"))
   (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
     (herdr-agent--with-server server-key
       (herdr-agent--call-with-request-target
        server-key terminal
-       (lambda (request-target)
-         (when-let* ((agent (herdr-agent-get request-target))
-                     (pane-id (alist-get 'pane_id agent)))
-           (herdr-api-pane-close pane-id)))))))
+       #'herdr-agent-close-terminal))))
 
 (defun herdr-agent-stop-all ()
-  "Stop all agents reported by herdr."
-  (let ((server-key (herdr-server-key)))
-    (herdr-agent--with-server server-key
-      (dolist (agent (herdr-agent-list))
-        (when-let* ((pane-id (alist-get 'pane_id agent)))
-          (herdr-api-pane-close pane-id))))))
+  "Stop all agents herdr-core reports."
+  (herdr-agent--with-server (herdr-server-key)
+    (dolist (agent (herdr-agent-list))
+      (herdr-agent-close-terminal (alist-get 'terminal_id agent)))))
 
 (defun herdr-agent--held-buffer (target)
   "Return the buffer this Emacs shows TARGET's terminal in.
