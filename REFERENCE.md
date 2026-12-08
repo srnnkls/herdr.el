@@ -141,8 +141,9 @@ While a message is being written:
 | Command | Key | Does |
 | --- | --- | --- |
 | `herdr-herd-dispatch` | `h` | open the herd menu |
-| `herdr-herd-add` | `h a` | add the agent at point, or agents picked from the session, to a herd |
-| `herdr-herd-add-many` | `h A` | add the rows the region covers, or agents picked from the session |
+| `herdr-herd-add` | `h a` | add the agent at point, or agents picked from the live ones, to a herd |
+| `herdr-herd-add-many` | `h A` | add the rows the region covers, or agents picked from the live ones |
+| `herdr-herd-start` | `h n` | start an agent in a herd where the agent at point works; `C-u` or `h -c n` makes it a child of a lead member |
 | `herdr-herd-remove` | `h r` | take the agent at point out of its herd and tell the others |
 | `herdr-herd-dissolve` | `h d` | take every member out of a herd, after confirmation |
 | `herdr-herd-broadcast` | `h b` | send a prompt to every member that is not busy |
@@ -496,7 +497,7 @@ recent one.
 | `herdr-herds`, `herdr-herd-member-entries`, `herdr-herd-of-entry` | herds and their members |
 | `herdr-herd-enlist` | put an agent being started in a herd and welcome it once it is ready |
 | `herdr-herd-notice` | a one-line notice to a herd member |
-| `herdr-herd-label-token`, `herdr-herd-label-with-token` | read and write `PREFIX:VALUE` words in a pane label |
+| `herdr-herd-terminals` | every live terminal as an entry, the source herds are read from |
 
 ## Files and buffers
 

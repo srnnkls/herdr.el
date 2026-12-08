@@ -605,13 +605,15 @@ below 1.0 where they sit larger than the text.
 
 ## Herds
 
-A *herd* is a named group of agents that know each other's panes and reach one another with the
-`herdr` CLI. `h` in the dashboard opens the herd menu:
+A *herd* is a named group of agents that know each other's terminals and reach one another with
+the `hc` CLI. `h` in the dashboard opens the herd menu:
 
 | Key | Does |
 | --- | --- |
 | `a` | add the agent at point to a herd, or name a new one |
-| `A` | add several: the rows the region covers, or agents picked from the session |
+| `A` | add several: the rows the region covers, or agents picked from the live ones |
+| `n` | start a new agent in a herd, where the agent at point works |
+| `-c` | with `n`, start it as a child of a lead member |
 | `r` | take the agent at point out of its herd |
 | `d` | dissolve a herd, leaving its agents running |
 | `b` | send one prompt to every member that is not busy |
@@ -622,7 +624,7 @@ A joining agent receives `herdr-herd-protocol`, any paragraphs from
 already there get a one-line notice:
 
 ```text
-[herd refactor] memex-index (claude, w1:p2) joined.
+[herd refactor] memex-index (claude, t7) joined.
 ```
 
 Leaving sends the same kind of notice. A notice opens with `herdr-herd-notice-prefix`, so an agent
@@ -632,64 +634,53 @@ joins on the same terms.
 An agent in a state listed in `herdr-herd-busy-states`, `working` or `blocked` by default, is
 skipped and named instead of being interrupted mid-turn.
 
-Members address each other by pane id, which every `herdr agent` command takes and the roster
-lists beside each member's name:
+Members address each other by terminal id, which every `hc` command takes and the roster lists
+beside each member's name:
 
 ```text
-  w69:p3   cmw-migrations-probel            claude   ~/getml/projects/cmw
+  t7       memex-index (claude)
 ```
 
-Joining renames neither the pane nor the agent; a member keeps the name it had.
+Joining renames no agent; a member keeps the name it had.
 
 `n` in the dashboard, with point inside a herd's section, starts the new agent in that herd: it is
-drawn there at once and gets the roster once herdr reports it ready.
+drawn there at once and gets the roster once herdr-core reports it ready.
 
-### A herd lives on one session
+### A lead hears from its children
 
-`herdr agent prompt` reaches one server, so a herd belongs to one session, and two herds with the
-same name on two sessions are two herds, written `work/refactor` when the session is not
-`shared`. Herd commands take the session from point: an agent row, a herd, or a session row.
-Elsewhere they ask, listing each session beside its socket:
+`herdr-herd-start` with a prefix argument, or `h -c n` in the menu, reads a lead among the herd's
+members and starts the new member as a child of the lead's terminal. herdr-core then types a note
+into the lead whenever the child finishes a turn, gets stuck or blocked, or exits. The child
+outlives its lead. Without the prefix or the switch a member has no parent, and nobody is told.
 
-```text
-Session (default shared):
-shared   ~/.config/herdr/herdr.sock
-work     ~/.config/herdr/sessions/work/herdr.sock
-```
+### Membership lives in herdr-core
 
-Adding an agent from another session is refused.
-
-### Membership lives in herdr
-
-A member's pane carries the metadata token `herd`, reported under the source `herdr-herd`. herdr
-reports it with the pane and the agent, so agents join, leave and read herds with the same CLI
-they use for everything else, with no editor running:
+A member's terminal carries the label `herd`, naming its herd. Agents join, leave and read herds
+with the same CLI they use for everything else, with no editor running:
 
 ```console
-$ herdr pane report-metadata w71:p1 --source herdr-herd --token herd=refactor   # join
-$ herdr pane list | jq '.result.panes[] | {pane_id, herd: .tokens.herd}'
-$ herdr pane report-metadata w71:p1 --source herdr-herd --clear-token herd      # leave
+$ hc label $HC_TERMINAL_ID herd=refactor   # join
+$ hc ls --label herd=refactor              # the members
+$ hc label $HC_TERMINAL_ID herd=           # leave
 ```
 
-A herd exists as long as some live pane carries it. The token lasts as long as the pane, through
-detaches and an update with `--handoff`; a herdr server restart starts the panes, and so the herds,
-over. A pane's label stays its own: other packages store per-pane settings there as
-`PREFIX:VALUE` words, read with `herdr-herd-label-token` and written with
-`herdr-herd-label-with-token`.
+A herd exists as long as some live terminal carries it, and the label lasts as long as the
+terminal.
 
-`bin/herdr-herd` wraps these calls for agents. Every pane argument defaults to `$HERDR_PANE_ID`,
-so an agent talks about itself without arguments:
+`bin/herdr-herd` wraps these calls for agents. Every terminal argument defaults to
+`$HC_TERMINAL_ID`, so an agent talks about itself without arguments:
 
 ```console
 $ herdr-herd join refactor
 $ herdr-herd peers
 $ herdr-herd say "rebased onto main, your turn"
-$ herdr-herd tell w71:p2 "the index tests pass again"
+$ herdr-herd tell t7 "the index tests pass again"
 ```
 
-The roster gives the script's absolute path, so agents need no `PATH` setup. `herdr-herd-command`
-controls that path, and nil leaves agents only the plain `herdr` commands. The script needs
-`python3` and refuses to run outside a herdr pane.
+A message sent from inside a terminal arrives as `<hc from="t3 name">…</hc>`, so the receiver
+knows who wrote it. The roster gives the script's absolute path, so agents need no `PATH` setup.
+`herdr-herd-command` controls that path, and nil leaves agents only the plain `hc` commands. The
+script needs `python3`, and `hc` on `PATH` or in `$HC_BIN_PATH`.
 
 ## Editor workspaces
 
