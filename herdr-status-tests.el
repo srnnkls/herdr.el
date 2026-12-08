@@ -1721,6 +1721,24 @@ by giving the terminals the fixture agents run in a herd."
         (should (string-match-p "api-review" herds))
         (should (string-match-p "docs" herds))))))
 
+(ert-deftest herdr-status-draws-a-plain-terminal-in-its-herd ()
+  (cl-letf* ((terminals (herdr-status-tests--terminals))
+             ((symbol-function 'herdr-status-tests--terminals)
+              (lambda ()
+                (mapcar (lambda (terminal)
+                          (if (equal (alist-get 'address terminal) "t9")
+                              (cons '(labels (name . "shell") (ws . "herdr.el")
+                                             (herd . "refactor"))
+                                    terminal)
+                            terminal))
+                        terminals))))
+    (herdr-status-tests--with-dashboard
+      (let ((section (herdr-status-tests--herd-section "refactor")))
+        (should (equal '(herdr-status-terminal)
+                       (mapcar (lambda (child) (oref child type))
+                               (oref section children))))
+        (should (string-match-p "shell" (herdr-status-tests--herd-text "refactor")))))))
+
 (defun herdr-status-tests--herd-text (name)
   "Return the text the section drawing the herd NAME covers."
   (let ((section (herdr-status-tests--herd-section name)))

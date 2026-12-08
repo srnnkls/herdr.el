@@ -1788,11 +1788,13 @@ only by the heading's own total."
                       'font-lock-face 'herdr-status-meta)))
 
 (defun herdr-status--insert-herds (widths)
-  "Insert one collapsible section per herd the listed agents form.
-WIDTHS draws a member on the same columns as the agent list.  Nothing
-is drawn where no agent names a herd."
-  (when-let* ((agents (herdr-status--agents herdr-status--entries))
-              (herds (herdr-herds agents)))
+  "Insert one collapsible section per herd the listed terminals form.
+WIDTHS draws a member on the same columns as the agent list, an agent
+as an agent row and a plain terminal as a terminal row.  Nothing is
+drawn where no terminal names a herd."
+  (when-let* ((members (append (herdr-status--agents herdr-status--entries)
+                               herdr-status--terminals))
+              (herds (herdr-herds members)))
     (magit-insert-section (herdr-status-herds nil t)
       (magit-insert-heading
         (propertize (format "Herds %d" (length herds))
@@ -1803,7 +1805,9 @@ is drawn where no agent names a herd."
             (herdr-status--members-heading (herdr-herd-label herd) members))
           (magit-insert-section-body
             (dolist (entry members)
-              (herdr-status--insert-agent entry widths))))))))
+              (if (alist-get 'agent entry)
+                  (herdr-status--insert-agent entry widths)
+                (herdr-status--insert-terminal entry widths)))))))))
 
 (defun herdr-status--insert-agents (widths)
   "Insert the filtered agent list on WIDTHS."
@@ -1842,14 +1846,17 @@ terminal lines up with them."
       (magit-insert-section (herdr-status-terminals nil t)
         (magit-insert-heading (format "Terminals %d" (length terminals)))
         (dolist (terminal terminals)
-          (magit-insert-section (herdr-status-terminal terminal t)
-            (magit-insert-heading (herdr-status--row terminal widths))
-            (magit-insert-section-body
-              (herdr-status--insert-body
-               terminal nil
-               (lambda (indent)
-                 (herdr-status--insert-alist
-                  terminal '(server_key) indent))))))))))
+          (herdr-status--insert-terminal terminal widths))))))
+
+(defun herdr-status--insert-terminal (terminal widths)
+  "Insert TERMINAL, running no agent, as one collapsed row on WIDTHS."
+  (magit-insert-section (herdr-status-terminal terminal t)
+    (magit-insert-heading (herdr-status--row terminal widths))
+    (magit-insert-section-body
+      (herdr-status--insert-body
+       terminal nil
+       (lambda (indent)
+         (herdr-status--insert-alist terminal '(server_key) indent))))))
 
 ;;;; Mode
 
