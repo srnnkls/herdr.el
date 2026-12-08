@@ -487,14 +487,15 @@ An agent launched without a name goes by its harness until it has one."
 (defun herdr-agent--attach (session &optional display)
   "Attach SESSION's terminal and record its Emacs resources.
 DISPLAY shows the buffer once attached."
-  (let ((buffer
-         (herdr-attach-terminal
-          (herdr-agent-session-terminal session)
-          :label (herdr-agent--session-label session)
-          :directory (herdr-agent-session-project session)
-          :takeover herdr-attach-takeover :display display
-          :agent (herdr-agent-session-kind session))))
-    (herdr-agent-claim-attachment session buffer (get-buffer-process buffer))))
+  (herdr-agent--with-server (herdr-agent-session-server session)
+    (let ((buffer
+           (herdr-attach-terminal
+            (herdr-agent-session-terminal session)
+            :label (herdr-agent--session-label session)
+            :directory (herdr-agent-session-project session)
+            :takeover herdr-attach-takeover :display display
+            :agent (herdr-agent-session-kind session))))
+      (herdr-agent-claim-attachment session buffer (get-buffer-process buffer)))))
 
 (defun herdr-agent-claim-attachment (session buffer process)
   "Claim BUFFER and PROCESS as SESSION's terminal attachment."
@@ -2585,7 +2586,7 @@ on interactive input."
       (herdr-agent--call-with-request-target
        server-key terminal
        (lambda (request-target)
-         (herdr-api-terminal-keys request-target keys))))))
+         (herdr-api-terminal-keys keys request-target))))))
 
 (defcustom herdr-agent-key-delay 0.05
   "Seconds `herdr-agent-type-keys' waits after each key.
