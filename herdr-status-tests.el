@@ -1090,8 +1090,16 @@
                    '("working" "idle" "orbiting")))))
 
 (ert-deftest herdr-status-orders-terminals-by-their-number-not-their-text ()
-  (should (string-lessp (herdr-status--terminal-key '((terminal_id . "t9")))
-                        (herdr-status--terminal-key '((terminal_id . "t10"))))))
+  (should (equal (sort (mapcar (lambda (terminal)
+                                 (cons terminal
+                                       (herdr-status--terminal-key
+                                        `((terminal_id . ,terminal)))))
+                               '("t10" "t1x" "t2" "t9" "t1w" "t1"))
+                       (lambda (a b) (string-lessp (cdr a) (cdr b))))
+                 '(("t1" . "t00000001") ("t1w" . "t00000001w") ("t1x" . "t00000001x")
+                   ("t2" . "t00000002") ("t9" . "t00000009") ("t10" . "t00000010"))))
+  (should (string-lessp (herdr-status--terminal-key '((terminal_id . "box/t9")))
+                        (herdr-status--terminal-key '((terminal_id . "box/t10"))))))
 
 (ert-deftest herdr-status-sort-commands-refuse-outside-the-dashboard ()
   (with-temp-buffer

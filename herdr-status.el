@@ -826,12 +826,11 @@ by each of them."
   (or (alist-get 'agent entry) ""))
 
 (defun herdr-status--terminal-key (entry)
-  "Return ENTRY's terminal, padded so t9 comes before t10."
-  (let ((terminal (or (alist-get 'terminal_id entry) "")))
-    (if (string-match "\\([^0-9]*\\)\\([0-9]+\\)\\'" terminal)
-        (format "%s%08d" (match-string 1 terminal)
-                (string-to-number (match-string 2 terminal)))
-      terminal)))
+  "Return ENTRY's terminal with every number padded, so t9 comes before t10.
+An address such as t1w or machine/t7 sorts by each number it holds."
+  (replace-regexp-in-string
+   "[0-9]+" (lambda (digits) (format "%08d" (string-to-number digits)))
+   (or (alist-get 'terminal_id entry) "") t t))
 
 (defun herdr-status--directory-key (entry)
   "Return the directory ENTRY works in."
