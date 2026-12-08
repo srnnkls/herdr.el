@@ -371,19 +371,6 @@ The agent at point is offered where it is a member."
       (and (eq transient-current-command 'herdr-herd-dispatch)
            (member "--child" (transient-args 'herdr-herd-dispatch)))))
 
-(defun herdr-herd--call-as-child (lead function)
-  "Call FUNCTION with the terminals it runs made children of LEAD.
-LEAD is a terminal id.  herdr-core types a note into LEAD when a child
-finishes a turn, gets stuck, or exits; the child outlives LEAD."
-  (let ((run (symbol-function 'herdr-api-terminal-run)))
-    (cl-letf (((symbol-function 'herdr-api-terminal-run)
-               (lambda (&rest keys)
-                 (apply run :parent lead :outlive-parent t
-                        (cl-loop for (key value) on keys by #'cddr
-                                 unless (memq key '(:parent :no-parent :outlive-parent))
-                                 nconc (list key value))))))
-      (funcall function))))
-
 ;;;; Commands
 
 ;;;###autoload
@@ -450,11 +437,8 @@ LEAD among HERD's members.  Return the started agent session."
   (let* ((at-point (herdr-herd--section-value 'herdr-status-agent))
          (root (or (and at-point (herdr-entry-directory at-point))
                    default-directory))
-         (start (lambda ()
-                  (herdr-agent-start kind nil :project-root root :wait nil)))
-         (started (if lead
-                      (herdr-herd--call-as-child (alist-get 'terminal_id lead) start)
-                    (funcall start))))
+         (started (herdr-agent-start kind nil :project-root root :wait nil
+                                     :parent (alist-get 'terminal_id lead))))
     (herdr-herd-enlist started herd)
     (herdr-herd--refresh)
     started))

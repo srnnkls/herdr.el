@@ -1792,7 +1792,8 @@ only by the heading's own total."
   "Insert one collapsible section per herd the listed agents form.
 WIDTHS draws a member on the same columns as the agent list.  Nothing
 is drawn where no agent names a herd."
-  (when-let* ((herds (herdr-herds (herdr-status--agents herdr-status--entries))))
+  (when-let* ((agents (herdr-status--agents herdr-status--entries))
+              (herds (herdr-herds agents)))
     (magit-insert-section (herdr-status-herds nil t)
       (magit-insert-heading
         (propertize (format "Herds %d" (length herds))

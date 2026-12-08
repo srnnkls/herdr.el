@@ -784,11 +784,14 @@ Return the errors met doing so."
 
 (cl-defun herdr-agent-start-session
     (kind name &key server-key project-root workspace args (attach t) timeout-ms
-          (wait t))
+          (wait t) parent)
   "Start KIND named NAME on SERVER-KEY for PROJECT-ROOT in WORKSPACE with ARGS.
 ATTACH controls terminal attachment; TIMEOUT-MS limits startup; WAIT nil
 returns without waiting for the agent to be ready, as in
-`herdr-agent--take-up'."
+`herdr-agent--take-up'.  PARENT, a terminal id, makes the agent's
+terminal a child of it that outlives it, so herdr-core tells PARENT
+when the agent finishes a turn, gets stuck, or exits; without PARENT
+the terminal has no parent."
   (let* ((project-root (or project-root
                            (funcall herdr-project-root-function)
                            default-directory))
@@ -816,7 +819,9 @@ returns without waiting for the agent to be ready, as in
                    (agent (herdr--terminal-entry
                            (herdr-api-terminal-run
                             :argv (cons kind args) :name name :cwd project-root
-                            :env env :no-parent t
+                            :env env
+                            :no-parent (not parent)
+                            :parent parent :outlive-parent (and parent t)
                             :labels `((ws . ,(or workspace
                                                  (herdr-workspace-label project-root))))))))
               (setf (herdr-agent-session-ownership session)
@@ -1019,15 +1024,16 @@ answers again."
             (cdr entry))))
 
 (cl-defun herdr-agent-start
-    (kind name &key server-key project-root workspace args (attach t) timeout-ms (wait t))
+    (kind name &key server-key project-root workspace args (attach t) timeout-ms (wait t)
+          parent)
   "Start native KIND named NAME on SERVER-KEY for PROJECT-ROOT in WORKSPACE.
 ARGS follow KIND's own start arguments.  ATTACH controls terminal
 attachment; TIMEOUT-MS limits startup; WAIT nil returns without waiting
-for the agent to be ready."
+for the agent to be ready; PARENT is as in `herdr-agent-start-session'."
   (herdr-agent-start-session
    kind name :server-key server-key :project-root project-root :workspace workspace
    :args (append (herdr-agent--native-args kind 'start) args)
-   :attach attach :timeout-ms timeout-ms :wait wait))
+   :attach attach :timeout-ms timeout-ms :wait wait :parent parent))
 
 (cl-defun herdr-agent-continue
     (kind name &key server-key project-root workspace (attach t) timeout-ms)

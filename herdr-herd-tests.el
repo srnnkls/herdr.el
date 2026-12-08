@@ -53,7 +53,7 @@ herd its terminal is labelled with."
   "Prompts the stubs recorded, newest first, as (TARGET . TEXT).")
 
 (defvar herdr-herd-tests--runs nil
-  "Keyword arguments of each `herdr-api-terminal-run' call, newest first.")
+  "Keyword arguments of each terminal run or agent start, newest first.")
 
 (defmacro herdr-herd-tests--with-stubs (agents &rest body)
   "Run BODY with AGENTS as the live terminals and every herdr-core call stubbed."
@@ -371,19 +371,6 @@ herd its terminal is labelled with."
 
 ;;;; Children of a lead
 
-(ert-deftest herdr-herd-a-child-run-names-its-lead-and-outlives-it ()
-  (herdr-herd-tests--with-stubs nil
-    (herdr-herd--call-as-child
-     "t1" (lambda () (herdr-api-terminal-run :argv '("claude") :no-parent t
-                                             :labels '((ws . "tropos")))))
-    (let ((keys (car herdr-herd-tests--runs)))
-      (should (equal "t1" (plist-get keys :parent)))
-      (should (eq t (plist-get keys :outlive-parent)))
-      (should-not (plist-member keys :no-parent))
-      (should (equal '((ws . "tropos")) (plist-get keys :labels))))
-    (herdr-api-terminal-run :argv '("claude") :no-parent t)
-    (should (eq t (plist-get (car herdr-herd-tests--runs) :no-parent)))))
-
 (ert-deftest herdr-herd-starting-a-member-is-a-child-only-with-a-lead ()
   (let* ((lead (herdr-herd-tests--entry "/tmp/projects/memex/" "index"
                                         :name "one" :terminal "t1"
@@ -392,13 +379,12 @@ herd its terminal is labelled with."
          (enlisted nil))
     (herdr-herd-tests--with-stubs (list lead)
       (cl-letf (((symbol-function 'herdr-agent-start)
-                 (lambda (kind _name &rest _keys)
-                   (herdr-api-terminal-run :argv (list kind) :no-parent t)
+                 (lambda (kind _name &rest keys)
+                   (push keys herdr-herd-tests--runs)
                    (setq started kind)))
                 ((symbol-function 'herdr-herd-enlist)
                  (lambda (session herd) (push (cons session herd) enlisted))))
         (herdr-herd-start "refactor" "codex")
-        (should (eq t (plist-get (car herdr-herd-tests--runs) :no-parent)))
         (should-not (plist-get (car herdr-herd-tests--runs) :parent))
         (herdr-herd-start "refactor" "codex" lead)
         (should (equal "t1" (plist-get (car herdr-herd-tests--runs) :parent)))

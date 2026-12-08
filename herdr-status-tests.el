@@ -1694,7 +1694,7 @@ by giving the terminals the fixture agents run in a herd."
   "Return the section drawing the herd called NAME."
   (or (seq-find (lambda (section)
                   (and (eq (oref section type) 'herdr-status-herd)
-                       (equal (cdr (oref section value)) name)))
+                       (equal (oref section value) name)))
                 (herdr-status--sections magit-root-section))
       (error "No section for herd %s" name)))
 
@@ -1830,7 +1830,7 @@ by giving the terminals the fixture agents run in a herd."
                   ((symbol-function 'herdr-status-refresh) #'ignore))
           (goto-char (oref (herdr-status-tests--herd-section "refactor") start))
           (herdr-status-new-agent "claude")
-          (should (equal enlisted `((,started nil . "refactor"))))
+          (should (equal enlisted `((,started . "refactor"))))
           (goto-char (point-max))
           (re-search-backward "api-review")
           (should-not (herdr-herd--section-value 'herdr-status-herd))
