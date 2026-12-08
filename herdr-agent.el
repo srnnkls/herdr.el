@@ -22,7 +22,7 @@
 (cl-defstruct (herdr-agent-session
                (:constructor herdr-agent--make-session))
   key server terminal kind name requested-name agent-session project route workspace tab pane
-  buffer attachment-process state ownership cleanup adapter adapter-state placeholder)
+  buffer attachment-process state ownership cleanup adapter adapter-state)
 
 (defvar herdr-agent-harnesses
   '(("claude" :label "Claude Code"
@@ -74,10 +74,6 @@ PROPERTIES must contain an `:arguments' action alist."
   "Agent keys keyed by project roots.")
 (defvar herdr-agent--panes (make-hash-table :test #'equal)
   "Terminal IDs keyed by server and pane.")
-(defvar herdr-agent--placeholders nil
-  "Placeholder names herdr.el holds, as conses of server and name.
-A name is held from when it is chosen, before its session is registered,
-until it comes off the agent.")
 (defvar herdr-agent--subscriptions (make-hash-table :test #'equal)
   "Lifecycle subscription processes keyed by server.")
 
@@ -495,11 +491,11 @@ a server no session answers for falls back to the scope in hand."
 (defun herdr-agent--session-label (session)
   "Return the label SESSION's buffer and workspace open under.
 An agent launched without a name goes by its harness until it has one."
-  (if (herdr-agent-session-placeholder session)
-      (or (plist-get (herdr-agent--harness (herdr-agent-session-kind session) t)
-                     :label)
-          (herdr-agent-session-kind session))
-    (herdr-agent-title (herdr-agent-session-name session))))
+  (if-let* ((name (herdr-agent-session-name session)))
+      (herdr-agent-title name)
+    (or (plist-get (herdr-agent--harness (herdr-agent-session-kind session) t)
+                   :label)
+        (herdr-agent-session-kind session))))
 
 (defun herdr-agent--attach (session &optional display)
   "Attach SESSION's terminal and record its Emacs resources.
@@ -711,44 +707,23 @@ events from replacing whatever terminal is on screen."
         (sleep-for 0.1)))
     agent))
 
-(defun herdr-agent--start-agent (kind name pane-id args timeout-ms)
-  "Start KIND named NAME in PANE-ID with ARGS within TIMEOUT-MS."
-  (let ((deadline (+ (float-time) (/ (or timeout-ms 30000) 1000.0))))
-    (catch 'started
-      (while t
-        (condition-case err
-            (throw 'started
-                   (if timeout-ms
-                       (herdr-api-agent-start kind name pane-id
-                                              :args args :timeout-ms timeout-ms)
-                     (herdr-api-agent-start kind name pane-id :args args)))
-          (herdr-api-error
-           (unless (and (equal (cadr err) "agent_pane_busy")
-                        (< (float-time) deadline))
-             (signal (car err) (cdr err)))
-           (sleep-for 0.1)))))))
-
-(cl-defun herdr-agent-start-in-pane
-    (kind name pane &key server-key args (attach t) session timeout-ms (wait t))
-  "Start KIND named NAME in PANE on SERVER-KEY.
-ARGS, ATTACH, SESSION, and TIMEOUT-MS control startup.  WAIT nil returns
-once the agent is started and attached, without holding Emacs until
-herdr reports it ready; its record is taken up when it is."
+(cl-defun herdr-agent--take-up
+    (kind name agent &key server-key (attach t) session timeout-ms (wait t))
+  "Take up AGENT, the entry of KIND named NAME just started on SERVER-KEY.
+ATTACH, SESSION, and TIMEOUT-MS control startup.  WAIT nil returns once
+the agent is attached, without holding Emacs until it reports ready; its
+record is taken up when it is."
   (let* ((server-key (herdr-agent--canonical-server-key
                       (or server-key (herdr-server-key))))
          (start-timeout-ms (or timeout-ms 30000))
-         (pane-id (alist-get 'pane_id pane))
          (session (or session
                       (herdr-agent--make-session
-                       :server server-key :kind kind :name name :pane pane-id
-                       :workspace (alist-get 'workspace_id pane)
-                       :tab (alist-get 'tab_id pane) :state 'starting))))
-    (herdr-agent--subscribe-before-start server-key)
+                       :server server-key :kind kind :name name
+                       :pane (alist-get 'pane_id agent)
+                       :workspace (alist-get 'workspace_id agent)
+                       :tab (alist-get 'tab_id agent) :state 'starting))))
     (condition-case err
-        (let* ((result (herdr-agent--with-server server-key
-                         (herdr-agent--start-agent kind name pane-id args timeout-ms)))
-               (agent (alist-get 'agent result)))
-          (unless agent (signal 'herdr-error (list "agent.start did not return an agent")))
+        (progn
           (herdr-agent--apply-agent
            session
            (cond (wait
@@ -764,9 +739,7 @@ herdr reports it ready; its record is taken up when it is."
             (herdr-agent--run-adapter session :attached))
           (setf (herdr-agent-session-state session) 'attached
                 (herdr-agent-session-ownership session) nil)
-          (when (or (not wait)
-                    (and (herdr-agent-session-placeholder session)
-                         (not (herdr-agent--drop-placeholder session))))
+          (unless wait
             (herdr-agent--refresh-when-ready
              session (+ (float-time) (/ start-timeout-ms 1000.0))))
           session)
@@ -775,12 +748,10 @@ herdr reports it ready; its record is taken up when it is."
        (signal (car err) (cdr err))))))
 
 (defun herdr-agent--refresh-when-ready (session deadline)
-  "Take up SESSION's agent record once herdr reports it ready, by DEADLINE.
-A placeholder name comes off then as well, and is tried again on the
-next look while herdr refuses it.  Each look asks herdr without waiting
-for its answer and is scheduled after the last one is answered, so none
-holds Emacs and none overlaps the next.  A session no longer attached is
-let go."
+  "Take up SESSION's agent record once it reports ready, by DEADLINE.
+Each look asks herdr-core without waiting for its answer and is
+scheduled after the last one is answered, so none holds Emacs and none
+overlaps the next.  A session no longer attached is let go."
   (run-with-timer
    0.1 nil
    (lambda ()
@@ -790,26 +761,15 @@ let go."
                       (herdr-agent--refresh-when-ready session deadline))))
          (herdr-agent--with-server server-key
            (herdr-request-async
-            "agent.get" `((target . ,(herdr-agent--poll-target session)))
-            (lambda (result)
-              (let ((agent (alist-get 'agent result)))
+            "terminal.get" `((terminal . ,(herdr-agent-session-terminal session)))
+            (lambda (terminal)
+              (let ((agent (herdr--terminal-entry terminal)))
                 (cond ((not (herdr-agent--awaiting-ready-p session deadline)))
-                      ((not (and agent (herdr-agent--interactive-ready-p agent)))
+                      ((not (herdr-agent--interactive-ready-p agent))
                        (funcall again))
-                      ((not (herdr-agent-session-placeholder session))
-                       (herdr-agent--refresh-session session agent server-key)
-                       (run-hook-with-args 'herdr-agent-ready-functions session))
                       (t
-                       (herdr-agent--with-server server-key
-                         (herdr-request-async
-                          "agent.rename" `((target . ,(herdr-agent--poll-target session)))
-                          (lambda (result)
-                            (if-let* ((agent (alist-get 'agent result)))
-                                (progn
-                                  (herdr-agent--placeholder-dropped session agent server-key)
-                                  (run-hook-with-args 'herdr-agent-ready-functions session))
-                              (funcall again)))
-                          again))))))
+                       (herdr-agent--refresh-session session agent server-key)
+                       (run-hook-with-args 'herdr-agent-ready-functions session)))))
             again)))))))
 
 (defun herdr-agent--awaiting-ready-p (session deadline)
@@ -817,72 +777,22 @@ let go."
   (and (eq (herdr-agent-session-state session) 'attached)
        (< (float-time) deadline)))
 
-(defun herdr-agent--poll-target (session)
-  "Return the target herdr finds SESSION's agent by while it starts.
-Herdr answers for a starting agent by its pane before its terminal."
-  (or (herdr-agent-session-pane session)
-      (herdr-agent-session-terminal session)))
-
-(defun herdr-agent--placeholder-dropped (session agent server-key)
-  "Record that SESSION's agent on SERVER-KEY shed its placeholder as AGENT."
-  (setf (herdr-agent-session-placeholder session) nil
-        herdr-agent--placeholders
-        (delete (cons server-key (herdr-agent-session-requested-name session))
-                herdr-agent--placeholders))
-  (herdr-agent--refresh-session session agent server-key))
-
-(defun herdr-agent--drop-placeholder (session)
-  "Take the name herdr.el gave SESSION's agent off it and return the agent.
-Herdr names every agent it starts, so one started without a name is
-given a placeholder to launch under.  Once it is gone the agent goes by
-its terminal's title, as one started in herdr itself does.  Answers nil
-when SESSION has no placeholder or herdr will not let go of it yet."
-  (when (herdr-agent-session-placeholder session)
-    (let ((server-key (herdr-agent-session-server session)))
-      (when-let* ((agent (ignore-error herdr-error
-                           (herdr-agent--with-server server-key
-                             (alist-get 'agent
-                                        (herdr-agent--call-with-request-target
-                                         server-key (herdr-agent-session-terminal session)
-                                         #'herdr-api-agent-rename))))))
-        (herdr-agent--placeholder-dropped session agent server-key)
-        agent))))
-
-(defun herdr-agent--workspace-empty-p (workspace-id)
-  "Return non-nil when WORKSPACE-ID has no tabs or panes."
-  (when-let* ((workspace
-               (cl-find workspace-id
-                        (alist-get 'workspaces (herdr-api-workspace-list))
-                        :key (lambda (item) (alist-get 'workspace_id item))
-                        :test #'equal)))
-    (and (zerop (or (alist-get 'tab_count workspace) 1))
-         (zerop (or (alist-get 'pane_count workspace) 1)))))
-
 (defun herdr-agent--cleanup-ownership (session)
-  "Clean SESSION's transaction-owned startup resources."
-  (let ((ownership (herdr-agent-session-ownership session))
-        (had-tab (plist-get (herdr-agent-session-ownership session) :tab))
-        errors)
-    (when-let* ((tab (plist-get ownership :tab)))
+  "End and remove the terminal SESSION started, if it still owns it.
+Return the errors met doing so."
+  (let (errors)
+    (when-let* ((terminal (plist-get (herdr-agent-session-ownership session) :terminal)))
       (condition-case err
           (progn
-            (herdr-api-tab-close tab)
-            (setf (plist-get ownership :tab) nil))
+            (herdr-agent-close-terminal terminal)
+            (setf (herdr-agent-session-ownership session) nil))
         (error (push err errors))))
-    (when (and (not (plist-get ownership :tab))
-               (plist-get ownership :workspace))
-      (let ((workspace (plist-get ownership :workspace)))
-        (condition-case err
-            (if (herdr-agent--workspace-empty-p workspace)
-                (progn
-                  (herdr-api-workspace-close workspace)
-                  (setf (plist-get ownership :workspace) nil))
-              (unless had-tab
-                (setf (plist-get ownership :workspace) nil)))
-          (error (push err errors)))))
-    (setf (herdr-agent-session-ownership session)
-          (and (or (plist-get ownership :tab) (plist-get ownership :workspace)) ownership))
     errors))
+
+(defun herdr-agent-close-terminal (terminal)
+  "End the program in herdr-core TERMINAL and remove the terminal."
+  (herdr-api-terminal-kill terminal)
+  (herdr-api-terminal-rm terminal))
 
 (defun herdr-agent--rollback (session)
   "Clean SESSION's transaction-owned startup resources."
@@ -898,22 +808,13 @@ when SESSION has no placeholder or herdr will not let go of it yet."
     (herdr-agent--register session))
   session)
 
-(defcustom herdr-agent-placement 'workspace
-  "Where an agent started from Emacs opens in herdr.
-`workspace' gives it a workspace of its own, labelled after the agent;
-`tab' opens it as a tab in the project's workspace, creating that
-workspace for the first."
-  :type '(choice (const :tag "A workspace of its own" workspace)
-                 (const :tag "A tab in the project's workspace" tab))
-  :group 'herdr-agent)
-
 (cl-defun herdr-agent-start-session
     (kind name &key server-key project-root workspace args (attach t) timeout-ms
           (wait t))
   "Start KIND named NAME on SERVER-KEY for PROJECT-ROOT in WORKSPACE with ARGS.
 ATTACH controls terminal attachment; TIMEOUT-MS limits startup; WAIT nil
 returns without waiting for the agent to be ready, as in
-`herdr-agent-start-in-pane'."
+`herdr-agent--take-up'."
   (let* ((project-root (or project-root
                            (funcall herdr-project-root-function)
                            default-directory))
@@ -933,80 +834,26 @@ returns without waiting for the agent to be ready, as in
           (unless (eq (herdr-agent-session-state existing) 'stopped)
             (signal 'herdr-error (list "agent cleanup is still pending"))))
         (herdr-agent--subscribe-before-start server-key)
-        (let* ((placeholder (herdr-agent--blank-name-p name))
-               (name (herdr-agent--available-name name server-key))
-               (_ (when placeholder
-                    (push (cons server-key name) herdr-agent--placeholders)))
+        (let* ((name (unless (herdr-agent--blank-name-p name)
+                       (herdr-agent--available-name name server-key)))
                (session (herdr-agent--make-session
                          :server server-key :kind kind :name name :requested-name name
-                         :placeholder placeholder
                          :project (herdr-agent--project project-root) :state 'starting)))
           (condition-case err
               (let* ((env (herdr-agent--run-adapter session :prepare))
                      (args (or (herdr-agent--run-adapter session :arguments args)
                                args))
-                     (fresh (eq herdr-agent-placement 'workspace))
-                     (workspace (or workspace
-                                    (if fresh
-                                        (herdr-agent--session-label session)
-                                      (herdr-workspace-label project-root))))
-                     (existing (and (not fresh) (herdr-workspace-id workspace)))
-                     (created
-                      (let ((herdr--open-tab-cleanup-failed-function
-                             (lambda (created)
-                               (let ((tab (alist-get 'tab created))
-                                     (pane (alist-get 'root_pane created)))
-                                 (setf (herdr-agent-session-workspace session)
-                                       (or (alist-get 'workspace_id (alist-get 'workspace created))
-                                           (alist-get 'workspace_id pane))
-                                       (herdr-agent-session-tab session) (alist-get 'tab_id tab)
-                                       (herdr-agent-session-pane session) (alist-get 'pane_id pane)
-                                       (herdr-agent-session-ownership session)
-                                       (list :tab (alist-get 'tab_id tab)
-                                             :workspace (herdr-agent-session-workspace session)
-                                             :preterminal t))
-                                 (unless (herdr-agent-session-cleanup session)
-                                   (condition-case err
-                                       (progn
-                                         (herdr-agent--run-adapter session :detach)
-                                         (setf (herdr-agent-session-cleanup session)
-                                               '(:adapter-detached)))
-                                     (error
-                                      (setf (herdr-agent-session-state session) 'detaching
-                                            (herdr-agent-session-cleanup session) (list err)))))
-                                 (unless (memq :preterminal (herdr-agent-session-cleanup session))
-                                   (setf (herdr-agent-session-cleanup session)
-                                         (cons :preterminal
-                                               (herdr-agent-session-cleanup session)))))))
-                            (workspace-close (symbol-function 'herdr-api-workspace-close)))
-                        (cl-letf (((symbol-function 'herdr-api-workspace-close)
-                                   (lambda (&rest arguments)
-                                     (unless (herdr-agent-session-cleanup session)
-                                       (condition-case err
-                                           (progn
-                                             (herdr-agent--run-adapter session :detach)
-                                             (setf (herdr-agent-session-cleanup session)
-                                                   '(:adapter-detached)))
-                                         (error
-                                          (setf (herdr-agent-session-state session) 'detaching
-                                                (herdr-agent-session-cleanup session) (list err)))))
-                                     (apply workspace-close arguments))))
-                          (herdr-open-tab :cwd project-root :label (unless placeholder name)
-                                          :workspace workspace :env env
-                                          :fresh fresh))))
-                     (tab (alist-get 'tab created))
-                     (pane (alist-get 'root_pane created))
-                     (workspace-id (or existing (alist-get 'workspace_id (alist-get 'workspace created))
-                                       (alist-get 'workspace_id pane))))
-                (setf (herdr-agent-session-workspace session) workspace-id
-                      (herdr-agent-session-tab session) (alist-get 'tab_id tab)
-                      (herdr-agent-session-pane session) (alist-get 'pane_id pane)
-                      (herdr-agent-session-ownership session)
-                      (list :tab (alist-get 'tab_id tab)
-                            :workspace (and (not existing) workspace-id)))
-                (herdr-agent-start-in-pane kind name pane :server-key server-key
-                                           :args args :attach attach :session session
-                                           :timeout-ms timeout-ms :wait wait))
+                     (agent (herdr--terminal-entry
+                             (herdr-api-terminal-run
+                              :argv (cons kind args) :name name :cwd project-root
+                              :env env :no-parent t
+                              :labels `((ws . ,(or workspace
+                                                   (herdr-workspace-label project-root))))))))
+                (setf (herdr-agent-session-ownership session)
+                      (list :terminal (alist-get 'terminal_id agent)))
+                (herdr-agent--take-up kind name agent :server-key server-key
+                                      :attach attach :session session
+                                      :timeout-ms timeout-ms :wait wait))
             (error
              (herdr-agent--rollback session)
              (signal (car err) (cdr err)))))))))
@@ -2305,8 +2152,8 @@ title does not count as a name."
 (defun herdr-agent-keep-names (entries)
   "Keep the names ENTRIES go by, and give a kept one back to a nameless agent.
 ENTRIES come from one server, and are answered with what is given back
-already in them.  A name herdr.el holds as a placeholder is not kept,
-and an agent whose name was given back is not asked again.  A nameless
+already in them.  An agent whose name was given back is not asked
+again.  A nameless
 agent's terminal title is kept as (terminal . TITLE) and given back to
 its entry only, since the harness that set it may set another."
   (let* ((names (herdr-agent--stored-names))
@@ -2316,18 +2163,12 @@ its entry only, since the harness that set it may set another."
          (lambda (entry)
            (let* ((id (herdr-agent--session-id entry))
                   (target (herdr--entry-target entry))
-                  (session (and target (herdr-agent-find (car target) (cdr target))))
                   (stored (and id (cdr (assoc id kept)))))
              (cond
               ((null id) entry)
               ((alist-get 'name entry)
                (let ((title (herdr-agent--kept-title entry)))
-                 (unless (or (and session (herdr-agent-session-placeholder session))
-                             (member (cons (herdr-agent--canonical-server-key
-                                            (herdr--entry-server entry))
-                                           (alist-get 'name entry))
-                                     herdr-agent--placeholders)
-                             (equal title stored))
+                 (unless (equal title stored)
                    (setq kept (cons (cons id title)
                                     (cl-remove id kept :key #'car :test #'equal)))))
                entry)

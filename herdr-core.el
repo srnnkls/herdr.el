@@ -330,21 +330,9 @@ holding a session never reads the socket another scope left behind."
         (herdr-socket-path nil))
     (herdr-server-key)))
 
-(defun herdr-global-args ()
-  "Return the herdr CLI flags selecting the session Emacs talks to.
-A session flag carries the server's data directory as well as its
-socket, which HERDR_SOCKET_PATH alone does not; an explicit
-`herdr-socket-path' is left to speak for itself."
-  (unless herdr-socket-path
-    (when-let* ((session (herdr-session-name)))
-      (list "--session" session))))
-
 (defun herdr-process-environment ()
-  "Return `process-environment' pointing herdr commands at our socket.
-The herdr CLI derives both its API and client sockets from
-HERDR_SOCKET_PATH, so an attach started from Emacs reaches the same
-server `herdr-request' does."
-  (cons (format "HERDR_SOCKET_PATH=%s" (herdr-socket-file)) process-environment))
+  "Return `process-environment' pointing hc at the core Emacs talks to."
+  (cons (format "HC_SOCKET=%s" (herdr-socket-file)) process-environment))
 
 (defun herdr--params (pairs)
   "Return PAIRS without the entries whose value is nil.
@@ -871,13 +859,13 @@ is signaled again once they are done."
       (herdr--close proc))))
 
 (defun herdr-available-p ()
-  "Return non-nil when a herdr server answers on the API socket."
+  "Return non-nil when a herdr-core server answers on the API socket."
   (condition-case nil
-      (and (herdr-request "ping") t)
+      (and (herdr-request "server.status") t)
     (herdr-error nil)))
 
 (defun herdr-start-server (&optional directory)
-  "Start a headless herdr server and wait for it to answer.
+  "Start a herdr-core server and wait for it to answer.
 Returns non-nil once it does.  The server is detached from Emacs, so
 it outlives this session the way a herdr server started from a shell
 does.  It runs in DIRECTORY, the home directory by default, with the
@@ -888,9 +876,7 @@ panes."
             (list (format "herdr executable not found: %s" herdr-executable))))
   (let ((command (format "%s >/dev/null 2>&1 &"
                          (mapconcat #'shell-quote-argument
-                                    (append (list herdr-executable)
-                                            (herdr-global-args)
-                                            (list "server"))
+                                    (list herdr-executable "server" "start")
                                     " ")))
         (default-directory (file-name-as-directory
                             (expand-file-name (or directory "~/"))))
