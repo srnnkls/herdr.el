@@ -10,6 +10,7 @@
 
 (require 'cl-lib)
 (require 'herdr)
+(require 'herdr-input)
 
 (defvar cera-session-keymap)
 (declare-function cera-read "ext:cera"
@@ -1610,18 +1611,15 @@ It goes by `herdr-agent-branch-title' and answers PARENT to
     (dolist (agent (herdr-agent-list))
       (herdr-agent-close-terminal (alist-get 'terminal_id agent)))))
 
-(defun herdr-agent--held-buffer (target)
-  "Return the buffer this Emacs shows TARGET's terminal in.
-Signals `herdr-error' when none does: raw input reaches a terminal only
-through a viewer."
+(defun herdr-agent--input (target function text)
+  "Call FUNCTION with TARGET's terminal and TEXT on TARGET's server."
   (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
-    (or (herdr-terminal-buffer terminal server-key)
-        (signal 'herdr-error
-                (list (format "%s is not shown in Emacs" terminal))))))
+    (herdr-agent--with-server server-key
+      (funcall function terminal text))))
 
 (defun herdr-agent-send-text (target text)
   "Send TEXT directly to TARGET's terminal as typed input."
-  (herdr-terminal-send text (herdr-agent--held-buffer target)))
+  (herdr-agent--input target #'herdr-input-send text))
 
 (defun herdr-agent--with-pane (target function)
   "Call FUNCTION with the pane TARGET's agent runs in, on TARGET's server."
@@ -1638,7 +1636,7 @@ through a viewer."
 
 (defun herdr-agent-paste (target text)
   "Paste TEXT into TARGET's terminal, without submitting it."
-  (herdr-terminal-paste text (herdr-agent--held-buffer target)))
+  (herdr-agent--input target #'herdr-input-paste text))
 
 (defun herdr-agent-run (target text)
   "Type TEXT into TARGET's pane and submit it, as `herdr-pane-run' does."
