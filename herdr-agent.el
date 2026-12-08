@@ -1657,28 +1657,25 @@ SESSION is an agent session started without waiting."
            (delq nil (list (alist-get 'agent agent)
                            (alist-get 'agent (alist-get 'agent_session agent))))))
 
+(defconst herdr-agent--draft-cleared "\C-u"
+  "What a person types that herdr-core takes for a cleared draft.
+It follows a stash, which has emptied the prompt, so the core stops
+holding messages for the draft it saw being typed.")
+
 (defun herdr-agent--prompt-stashed (terminal text)
   "Send TEXT to TERMINAL after its harness's stash key, or answer nil.
 The harness sets the draft in its prompt aside and puts it back once
-TEXT is submitted.  The stash, TEXT and its submission are one write, so
-herdr-core takes them as a viewer's typing and does not hold them for
-the draft.  A blocked agent is refused: typing would answer its dialog.
-The value is what `terminal.send' answers, with `started' unknown."
+TEXT is submitted.  The stash goes in as a viewer's typing, followed by
+`herdr-agent--draft-cleared'; TEXT then goes through `terminal.send',
+which refuses a blocked agent as this does before the stash."
   (let ((agent (herdr-agent-get terminal)))
     (when-let* ((stash (herdr-agent--stash agent)))
       (when (equal (alist-get 'agent_status agent) "blocked")
         (signal 'herdr-error
                 (list (format "%s is blocked: typing would answer its dialog"
                               terminal))))
-      (herdr-input-write
-       terminal
-       (lambda (paint)
-         (concat stash (herdr-input-paste-bytes text paint)
-                 herdr-agent-prompt-submit)))
-      (let ((state (herdr-api-terminal-get terminal)))
-        `((started)
-          (status . ,(alist-get 'status state))
-          (turn . ,(alist-get 'turn state)))))))
+      (herdr-input-send terminal (concat stash herdr-agent--draft-cleared))
+      (herdr-api-terminal-send terminal text))))
 
 (defun herdr-agent-prompt (target text)
   "Send TEXT to TARGET through herdr's agent API.

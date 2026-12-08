@@ -1958,9 +1958,9 @@ to a screen with bracketed paste on."
       '((agent . "claude-code") (agent_status . "idle")
         (agent_session (agent . "claude")))
     (should (equal (herdr-agent-prompt '("/tmp/herdr.sock" . "t1") "reply ok")
-                   '((started) (status (state . "working")) (turn . 4))))
-    (should (equal writes '(("t1" "\C-s\e[200~reply ok\e[201~\r"))))
-    (should (equal (nreverse calls) '((get "t1") (terminal.get "t1"))))
+                   '((started . t))))
+    (should (equal writes '(("t1" "\C-s\C-u"))))
+    (should (equal (nreverse calls) '((get "t1") (terminal.send "t1" "reply ok"))))
     (should (equal herdr--recent-session-targets
                    (list (cons (herdr-agent--canonical-server-key
                                 "/tmp/herdr.sock")
