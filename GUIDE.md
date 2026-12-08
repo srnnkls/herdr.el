@@ -29,7 +29,10 @@ few terms carry the model:
 - A *terminal* is one program the core runs, addressed by its id, such as `t7`. Terminals form no
   layout: Emacs is the window manager, and an attached terminal is an Emacs buffer like any other.
 - A terminal carries *labels*, key-value pairs the core keeps with it. Its `ws` label names the
-  editor workspace it belongs to, and its `name` label the name it goes by.
+  editor workspace it belongs to, and its `name` label the name it goes by. An agent's hook names
+  the conversation the agent runs with `session.id`, `session.path` (its transcript),
+  `session.source` (why the harness started it) and `session.agent`; restarting, branching and
+  kept names follow that conversation.
 - An *agent* is a coding assistant running in a terminal that reports its state to the core. herdr
   reports its name, its state (`idle`, `working`, `blocked` or `done`) and its working directory.
   A terminal reporting no state is a plain terminal.

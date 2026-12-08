@@ -418,6 +418,30 @@ alist.  Returns the socket path."
     (should-not (alist-get 'agent (car offered)))
     (should (equal (alist-get 'workspace_id (car offered)) "app"))))
 
+(ert-deftest herdr-terminal-entry-reads-its-agent-session-from-session-labels ()
+  (let ((entry (herdr--terminal-entry
+                '((address . "t1w") (status . ((app . "claude")))
+                  (labels . ((ws . "tropos")
+                             (session.id . "abc-123")
+                             (session.path . "/tmp/x.jsonl")
+                             (session.source . "resume")))))))
+    (should (equal (alist-get 'agent_session entry)
+                   '((source . "herdr:claude") (agent . "claude") (kind . "id")
+                     (value . "abc-123") (path . "/tmp/x.jsonl")
+                     (start . "resume"))))
+    (should (equal (alist-get 'tokens entry) '((ws . "tropos"))))
+    (should (equal (herdr-agent--session-id entry) '("herdr:claude" . "abc-123"))))
+  (should (equal (alist-get 'agent (alist-get 'agent_session
+                                              (herdr--terminal-entry
+                                               '((address . "t2")
+                                                 (labels . ((session.id . "s")
+                                                            (session.agent . "codex")))))))
+                 "codex"))
+  (dolist (labels '(((ws . "tropos")) ((session.id . "") (session.path . "/tmp/y"))))
+    (should-not (assq 'agent_session
+                      (seq-filter #'cdr (herdr--terminal-entry
+                                         `((address . "t3") (labels . ,labels))))))))
+
 (ert-deftest herdr-terminal-entry-names-an-agent-only-where-one-runs ()
   (should (equal (alist-get 'agent (herdr--terminal-entry
                                     '((address . "t1") (status . ((app . "claude"))))))

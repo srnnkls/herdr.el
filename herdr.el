@@ -130,11 +130,17 @@ and friends."
       (when-let* ((program (car (alist-get 'argv terminal))))
         (file-name-nondirectory program))))
 
+(defconst herdr--agent-session-labels
+  '(session.id session.path session.source session.agent)
+  "Terminal labels an agent's hook sets to name the conversation it runs.")
+
 (defun herdr--terminal-entry (terminal)
   "Return herdr-core TERMINAL as a herdr entry.
 Its `ws' label names the workspace it belongs to, as `workspace_id'.
 `pane_id' repeats the terminal's address.  Only a terminal running an
-agent names one as its `agent'."
+agent names one as its `agent'.  The `session.' labels an agent's hook
+sets on its terminal make up its `agent_session', as
+`herdr--labelled-agent-session' reads them, and stay out of `tokens'."
   (let* ((address (alist-get 'address terminal))
          (status (alist-get 'status terminal))
          (labels (alist-get 'labels terminal))
@@ -154,9 +160,30 @@ agent names one as its `agent'."
       (interactive_ready . ,(and status t))
       (state_change_seq . ,(alist-get 'turn terminal))
       (revision . ,(or (alist-get 'status_ms terminal) 0))
-      (tokens . ,labels)
+      (agent_session . ,(herdr--labelled-agent-session labels agent))
+      (tokens . ,(seq-remove (lambda (label)
+                               (memq (car label) herdr--agent-session-labels))
+                             labels))
       (cwd . ,(alist-get 'cwd terminal))
       (foreground_cwd . ,(alist-get 'cwd (alist-get 'foreground terminal))))))
+
+(defun herdr--labelled-agent-session (labels agent)
+  "Return the agent session terminal LABELS name, or nil without a `session.id'.
+AGENT is the harness the terminal runs, answering for a missing
+`session.agent'.  The session's `value' is its id, `path' its
+transcript, and `start' the reason the harness gave for starting it."
+  (let ((label (lambda (key)
+                 (let ((value (alist-get key labels)))
+                   (and (stringp value) (not (string-empty-p value)) value)))))
+    (when-let* ((id (funcall label 'session.id)))
+      (let ((agent (or (funcall label 'session.agent) agent)))
+        (seq-filter #'cdr
+                    `((source . ,(if agent (concat "herdr:" agent) "herdr"))
+                      (agent . ,agent)
+                      (kind . "id")
+                      (value . ,id)
+                      (path . ,(funcall label 'session.path))
+                      (start . ,(funcall label 'session.source))))))))
 
 (defun herdr--terminal-agent-p (terminal)
   "Return non-nil when TERMINAL runs an agent: one reporting its status."
