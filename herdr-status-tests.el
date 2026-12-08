@@ -802,6 +802,19 @@
                  (progn (goto-char (point-min))
                         (re-search-forward "^Agents" nil t)))))))
 
+(ert-deftest herdr-status-draws-the-sections-of-its-scope ()
+  (let ((herdr-status-sections '(recent agents))
+        (herdr-status-workspace-sections '(agents)))
+    (herdr-status-tests--with-dashboard
+      (setq herdr--recent-session-targets '(("/tmp/hc.sock" . "t1")))
+      (herdr-status-refresh)
+      (goto-char (point-min))
+      (should (re-search-forward "^Recent" nil t))
+      (setq herdr-status--workspace "alpha")
+      (herdr-status-refresh)
+      (goto-char (point-min))
+      (should-not (re-search-forward "^Recent" nil t)))))
+
 (ert-deftest herdr-status-filters-compose-conjunctively ()
   (herdr-status-tests--with-dashboard
     (setq herdr-status--filters

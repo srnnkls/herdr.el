@@ -2041,15 +2041,31 @@ Each is called inside the root section, before the recent agents, with
 the agent entries and the column widths the redraw computed, and
 inserts nothing when it has nothing to show.")
 
-(defcustom herdr-status-sections '(recent herds agents terminals)
-  "The sections the dashboard draws, in the order it draws them.
-A section left out is not drawn; `herdr-status-sections-functions' still
-inserts above all of them."
+(define-widget 'herdr-status-sections 'lazy
+  "The sections a dashboard draws, in order."
   :type '(repeat (choice (const :tag "Recently used agents" recent)
                          (const :tag "Herds" herds)
                          (const :tag "Agents" agents)
-                         (const :tag "Terminals without an agent" terminals)))
+                         (const :tag "Terminals without an agent" terminals))))
+
+(defcustom herdr-status-sections '(recent herds agents terminals)
+  "The sections the global dashboard draws, in the order it draws them.
+A section left out is not drawn; `herdr-status-sections-functions' still
+inserts above all of them."
+  :type 'herdr-status-sections
   :group 'herdr-status)
+
+(defcustom herdr-status-workspace-sections '(recent herds agents terminals)
+  "The sections a project or workspace dashboard draws, in order.
+As `herdr-status-sections' is for the global dashboard."
+  :type 'herdr-status-sections
+  :group 'herdr-status)
+
+(defun herdr-status--scope-sections ()
+  "Return the sections this dashboard's scope draws."
+  (if (or herdr-status--project-root herdr-status--workspace)
+      herdr-status-workspace-sections
+    herdr-status-sections))
 
 (defun herdr-status-redraw-inhibited-p ()
   "Return non-nil while something laid over this dashboard holds its rows."
@@ -2168,7 +2184,7 @@ fails before inserting it, or partway through, would raise on each one."
            (run-hook-with-args 'herdr-status-sections-functions
                                (herdr-status--agents herdr-status--entries)
                                widths)))
-        (dolist (section herdr-status-sections)
+        (dolist (section (herdr-status--scope-sections))
           (herdr-status--separated
            (lambda ()
              (pcase section
