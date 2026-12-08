@@ -124,11 +124,19 @@ and friends."
   "Return the live herdr-core terminals."
   (alist-get 'terminals (herdr-api-terminal-list)))
 
+(defcustom herdr-agent-app-kinds '(("claude-code" . "claude"))
+  "Harness kinds of the apps that name themselves otherwise in their status.
+Each entry maps the `app' a program reports to herdr-core to the kind
+`herdr-agent-harnesses' knows it by."
+  :type '(alist :key-type string :value-type string)
+  :group 'herdr)
+
 (defun herdr--terminal-agent-name (terminal)
-  "Return the program TERMINAL runs, as its status or argv names it."
-  (or (alist-get 'app (alist-get 'status terminal))
-      (when-let* ((program (car (alist-get 'argv terminal))))
-        (file-name-nondirectory program))))
+  "Return the harness kind TERMINAL runs, as its status or argv names it."
+  (let ((name (or (alist-get 'app (alist-get 'status terminal))
+                  (when-let* ((program (car (alist-get 'argv terminal))))
+                    (file-name-nondirectory program)))))
+    (or (cdr (assoc name herdr-agent-app-kinds)) name)))
 
 (defconst herdr--agent-session-labels
   '(session.id session.path session.source session.agent)

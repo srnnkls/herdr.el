@@ -1490,5 +1490,12 @@ unreachable herdr does."
     (should (equal (reverse sent)
                    `((,claude . "\e[?997;1n") (,claude . "\e[?997;2n"))))))
 
+(ert-deftest herdr-terminal-agent-name-maps-a-reported-app-to-its-harness ()
+  (should (equal (herdr--terminal-agent-name
+                  '((status (app . "claude-code") (state . "idle")) (argv "claude")))
+                 "claude"))
+  (should (equal (herdr--terminal-agent-name '((status (app . "codex")))) "codex"))
+  (should (equal (herdr--terminal-agent-name '((argv "/usr/bin/sh"))) "sh")))
+
 (provide 'herdr-tests)
 ;;; herdr-tests.el ends here
