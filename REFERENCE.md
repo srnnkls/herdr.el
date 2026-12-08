@@ -25,25 +25,16 @@ A prefix argument is written `C-u`.
 
 | Command | Does |
 | --- | --- |
-| `herdr-attach-agent` | attach an agent of the session the current directory routes to |
-| `herdr-attach-pane` | attach a pane of that session that runs no agent |
-| `herdr-attach-session` | attach every agent of a session in editor workspace groups, starting it when stopped; `C-u` attaches plain panes too; attaches without input takeover |
-| `herdr-jump` | show any running agent on any server, attaching it when Emacs has no buffer for it |
+| `herdr-attach-agent` | attach one of the core's agents |
+| `herdr-attach-plain-terminal` | attach one of the core's terminals that runs no agent |
+| `herdr-jump` | show any running agent, attaching it when Emacs has no buffer for it |
 
-### Sessions and routing
+### The core
 
 | Command | Does |
 | --- | --- |
-| `herdr-session-dispatch` | menu of the session commands below |
-| `herdr-session-attach` | open herdr's own client on a session in a terminal buffer, starting it when stopped |
-| `herdr-session-attach-all` | attach a session's agents as buffers, then herdr's client on it |
-| `herdr-session-start` | start a stopped session, or create one under a new name |
-| `herdr-session-stop` | stop a running session and every pane in it, after confirming |
-| `herdr-session-delete` | delete a stopped session, after confirming |
-| `herdr-assign-project-session` | route the current project to a session and store it in `herdr-state-file`; `C-u` skips storing |
-| `herdr-restart-server` | replace the server in scope with one from the installed herdr, handing its panes over live; reads the session when more than one runs, or with `C-u` |
-| `herdr-session-restart` | `herdr-restart-server` on a running session it reads |
-| `herdr-update` | run `herdr update --handoff` in `*herdr-update*`, then carry every attachment over to its server's new terminals |
+| `herdr-restart-server` | restart the core through `server.restart`; terminals keep running and keep their ids |
+| `herdr-update` | run `hc update` in `*herdr-update*`, which swaps the binary and restarts the core, terminals running on |
 
 ### The agent at hand
 
@@ -63,16 +54,16 @@ recently in their scope without asking.
 | Command | Agent |
 | --- | --- |
 | `herdr-message-send` | the foreground agent; `C-u` reads one |
-| `herdr-message-send-session` | read from every server |
-| `herdr-message-send-recent-session` | most recent on any server |
+| `herdr-message-send-session` | read from every agent |
+| `herdr-message-send-recent-session` | most recent anywhere |
 | `herdr-message-send-project-session` | read from the current project |
 | `herdr-message-send-recent-project-session` | most recent in the current project |
 | `herdr-message-send-workspace-session` | read from the current editor workspace |
 | `herdr-message-send-recent-workspace-session` | most recent in the current editor workspace |
 | `herdr-message-send-primary-session` | the primary agent; binds one to the project on first use |
 | `herdr-send` | the foreground agent; `C-u` reads one |
-| `herdr-send-session` | read from every server |
-| `herdr-send-recent-session` | most recent on any server |
+| `herdr-send-session` | read from every agent |
+| `herdr-send-recent-session` | most recent anywhere |
 | `herdr-send-project-session` | read from the current project |
 | `herdr-send-recent-project-session` | most recent in the current project |
 | `herdr-send-workspace-session` | read from the current editor workspace |
@@ -101,25 +92,25 @@ While a message is being written:
 
 | Command | Key | Does |
 | --- | --- | --- |
-| `herdr-status` | | show the dashboard over every server |
+| `herdr-status` | | show the dashboard over every terminal of the core |
 | `herdr-project-status` | | show the dashboard for the current project |
-| `herdr-status-toggle-project` | `p` | switch between the global and project dashboards |
-| `herdr-status-switch` | | read a running agent and show it; `C-u` moves herdr's focus to it instead |
-| `herdr-status-refresh` | `g` | fetch every server and redraw |
-| `herdr-status-visit` | `RET` | show the row's agent or pane, attaching it; attach the whole session on a session row; `C-u` also moves herdr's focus to the agent |
-| `herdr-status-visit-other-window` | `o` | show the row's agent or pane in another window |
-| `herdr-status-new` | `n` | in the panes section open a pane where the row works; elsewhere start the harness at point, or `herdr-status-new-harness`, there, and inside a herd's section the agent joins that herd |
+| `herdr-workspace-status` | | show the dashboard for a workspace: the terminals whose `ws` label names it, the current editor workspace by default |
+| `herdr-status-toggle-project` | `p` | switch between a project or workspace dashboard and the global one |
+| `herdr-status-switch` | | read a running agent and show it; `C-u` goes through `herdr-agent-switch` |
+| `herdr-status-refresh` | `g` | list the core's terminals and redraw |
+| `herdr-status-visit` | `RET` | show the row's agent or terminal, attaching it; `C-u` goes through `herdr-agent-switch` |
+| `herdr-status-visit-other-window` | `o` | show the row's agent or terminal in another window |
+| `herdr-status-new` | `n` | in the `Terminals` section start the user's shell in a new terminal where the row works, labelled with its workspace (`herdr-status-new-terminal`); elsewhere start the harness at point, or `herdr-status-new-harness`, there, and inside a herd's section the agent joins that herd |
 | `herdr-status-new-choosing` | `N` | as `n`, reading the worktree, and for an agent the harness |
-| `herdr-status-rename` | `R` | rename the agent at point, or relabel the pane at point |
+| `herdr-status-new-terminal` | | start the user's shell in a new terminal with the row's directory and `ws` label |
+| `herdr-status-rename` | `R` | rename the agent at point, or set the `name` label of the plain terminal at point |
 | `herdr-status-rename-afresh` | `M-R` | rename the agent at point to the name `herdr-agent-name-function` gives it now, offered for editing |
-| `herdr-status-detach` | `d` | let go of the agent's or pane's terminal and buffer; the pane runs on |
-| `herdr-status-stop` | `x` | stop the agent at point, or close the pane at point, after confirmation |
-| `herdr-status-restart` | `X` | stop the agent at point and resume its conversation in a fresh pane; a herd member rejoins its herd |
-| `herdr-status-move` | `M` | move the agent at point, or the region's, to another session: its pane closes and its conversation resumes there; herds stay behind |
-| `herdr-status-resume` | `r` | read one of the harness's past sessions started in the row's directory or any worktree of its repository, by title and date with the worktree as annotation, and resume it in a new pane there; `C-u` reads the harness |
-| `herdr-status-restart-server` | `Z` | restart the server of the session, agent or pane at point, its panes running on; a stopped session on its row is started and its agents attached again |
-| `herdr-status-session-stop` | `x` on a session row | stop the session at point, after confirmation |
-| `herdr-status-session-delete` | `D` on a session row | delete the stopped session at point, after confirmation |
+| `herdr-status-detach` | `d` | let go of the agent's or terminal's attachment and buffer; the terminal runs on |
+| `herdr-status-stop` | `x` | stop the agent at point, or close the plain terminal at point, after confirmation |
+| `herdr-status-close-terminal` | | close the terminal at point, or the region's, after confirmation: `terminal.kill` then `terminal.rm` |
+| `herdr-status-restart` | `X` | stop the agent at point and resume its conversation in a fresh terminal, in the same directory and workspace; a herd member rejoins its herd |
+| `herdr-status-branch` | `B` | branch the conversation of the agent at point into a new agent in the same directory and workspace |
+| `herdr-status-resume` | `r` | read one of the harness's past sessions started in the row's directory or any worktree of its repository, by title and date with the worktree as annotation, and resume it in a new terminal there; `C-u` reads the harness |
 | `herdr-status-toggle-expanded` | `e` | open every row `herdr-status-expanded-states` names, or close them all |
 | `herdr-status-toggle-details` | `i` | show or hide agent metadata under expanded rows |
 | `herdr-status-toggle-grouping` | `u` | draw the agent list in groups, or as one list |
@@ -133,7 +124,7 @@ While a message is being written:
 | `herdr-status-sort` | `O` | choose the columns of `herdr-status-sorts` the agent list orders by, in the order chosen, and whether it is reversed, and apply them with `RET` |
 | `herdr-status-sort-by` | | order by one key in `herdr-status-sorts`; again to reverse |
 | `herdr-status-sort-reverse` | | reverse the order |
-| `herdr-status-sort-clear` | | return to herdr's order |
+| `herdr-status-sort-clear` | | return to the core's order |
 | `herdr-status-dispatch` | `?` | open the dashboard menu |
 
 ### Herds
@@ -157,17 +148,16 @@ on the agent at point; elsewhere they read one.
 | Key | Does | Key | Does |
 | --- | --- | --- | --- |
 | `N` | start a harness, reading its name | `R` | rename an agent |
-| `c` | continue a harness's latest session | `j` | focus an agent in herdr and show it |
+| `c` | continue a harness's latest session | `j` | show an agent, attaching it first |
 | `r` | resume a harness session by reference | `e` | send `Escape` to an agent |
 | `P` | send a prompt | `RET` | send `Return` to an agent |
 | `m` | `herdr-message-send` | `x` | stop an agent, without confirmation |
-| `M` | `herdr-message-send-project-session` | `X` | stop every agent on the current server, without confirmation |
+| `M` | `herdr-message-send-project-session` | `X` | stop every agent of the core, without confirmation |
 | `b` | `herdr-message-send-primary-session` | `a` | `herdr-attach-agent` |
-| `=` | `herdr-associate-agent` | `p` | `herdr-attach-pane` |
-| `i` | `herdr-status` | `A` | `herdr-attach-session` |
-| `I` | show an agent's harness and state in the echo area | `J` | `herdr-jump` |
-| `Z` | `herdr-restart-server` | `o` | `herdr-assign-project-session` |
-| `M-Z` | `herdr-update` | `S` | `herdr-session-dispatch` |
+| `=` | `herdr-associate-agent` | `t` | `herdr-attach-plain-terminal` |
+| `i` | `herdr-status` | `J` | `herdr-jump` |
+| `w` | `herdr-workspace-status` | `Z` | `herdr-restart-server` |
+| `I` | show an agent's harness and state in the echo area | `M-Z` | `herdr-update` |
 
 `R` and `x` do what the same keys do in the dashboard.
 
@@ -190,7 +180,7 @@ on the agent at point; elsewhere they read one.
 | `d` | `herdr-status-detach` |
 | `x` | `herdr-status-stop` |
 | `X` | `herdr-status-restart` |
-| `M` | `herdr-status-move` |
+| `B` | `herdr-status-branch` |
 | `r` | `herdr-status-resume` |
 | `e` | `herdr-status-toggle-expanded` |
 | `i` | `herdr-status-toggle-details` |
@@ -202,8 +192,7 @@ on the agent at point; elsewhere they read one.
 | `h` | `herdr-herd-dispatch` |
 | `g` | `herdr-status-refresh` |
 | `p` | `herdr-status-toggle-project` |
-| `S` | `herdr-session-dispatch` |
-| `Z` | `herdr-status-restart-server` |
+| `Z` | `herdr-restart-server` |
 | `M-Z` | `herdr-update` |
 | `q` | `herdr-status-quit` |
 
@@ -226,34 +215,30 @@ installed. `herdr-status-dispatch` mirrors the keys above and closes on `?`.
 
 ## User options
 
-### Server and session options
+### Server options
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `herdr-executable` | string | `"herdr"` | the herdr executable |
-| `herdr-session` | `shared`, `emacs` or string | `shared` | the session Emacs talks to by default |
-| `herdr-emacs-session-name` | string | `"emacs"` | the session `herdr-session` set to `emacs` uses |
-| `herdr-socket-path` | file or nil | nil | the API socket; nil derives it from the session |
-| `herdr-project-sessions` | alist of `(ROOT . SESSION)` | nil | projects assigned to sessions in your configuration |
-| `herdr-session-alist` | alist of `(MATCHER . SESSION)` | nil | rules for unassigned projects; MATCHER is a directory or a function of one |
-| `herdr-state-file` | file | `herdr/project-sessions.eld` under `user-emacs-directory` | where `herdr-assign-project-session` stores assignments |
+| `herdr-executable` | string | `"hc"` | the herdr-core executable |
+| `herdr-socket-path` | file or nil | nil | the API socket; nil takes `$HC_SOCKET`, else the default core's socket |
 | `herdr-project-root-function` | function | `herdr-project-root` | returns a directory's project root; the default asks projectile, then project.el |
-| `herdr-auto-start-server` | boolean | t | start a server when none answers |
-| `herdr-server-start-timeout` | number | 15.0 | seconds to wait for a started server |
+| `herdr-auto-start-server` | boolean | t | start the core when none answers |
+| `herdr-server-start-timeout` | number | 15.0 | seconds to wait for a started core |
 | `herdr-request-timeout` | number | 5.0 | seconds to wait for a socket response |
-| `herdr-handoff-timeout` | number | 30 | seconds a server that went away has to answer again before its attachments are given up |
+| `herdr-reconnect-timeout` | number | 30 | seconds a core that went away has to answer again before Emacs stops waiting to follow its events |
 
-The socket of the `shared` session is `$XDG_CONFIG_HOME/herdr/herdr.sock`, and a named session's
-is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults to `~/.config`.
+The default core's socket is `$XDG_STATE_HOME/herdr-core/default/default.sock`; `XDG_STATE_HOME`
+defaults to `~/.local/state`.
 
 ### Terminal and window options
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `herdr-terminal-backend` | `auto`, `ghostel`, `vterm` or `eat` | `auto` | the emulator; `auto` takes the first installed |
-| `herdr-attach-takeover` | boolean | t | whether attaching claims input ownership |
-| `herdr-buffer-name-format` | string | `"*herdr %k: %p %w %b*"` | the name `herdr-default-buffer-name` gives: `%k` agent or pane, `%p` pane id, `%w` worktree, `%r` project, `%b` branch, `%l` label |
-| `herdr-buffer-name-function` | function | `herdr-default-buffer-name` | names a buffer from the terminal's label, directory, pane id and agent |
+| `herdr-attach-takeover` | boolean | t | whether an attachment types into and resizes its terminal; nil attaches with `hc attach --observe` |
+| `herdr-attach-history` | natnum | 10000 | lines of history an attachment shows above the screen |
+| `herdr-buffer-name-format` | string | `"*herdr %k: %t %w %b*"` | the name `herdr-default-buffer-name` gives: `%k` agent or terminal, `%t` terminal id, `%w` worktree, `%r` project, `%b` branch, `%l` label |
+| `herdr-buffer-name-function` | function | `herdr-default-buffer-name` | names a buffer from the terminal's label, directory, terminal id and agent |
 | `herdr-use-side-window` | boolean | t | show attached terminals in a side window |
 | `herdr-window-side` | `left`, `right`, `top` or `bottom` | `right` | the side window's side |
 | `herdr-window-width` | integer | 100 | body width of a left or right side window |
@@ -261,8 +246,6 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 | `herdr-window-slot-base` | integer | 100 | first side-window slot attached terminals take |
 | `herdr-display-buffer-action` | `display-buffer` action or nil | nil | replaces the side window when set |
 | `herdr-report-focus-loss` | boolean | nil | report Emacs focus-out to Ghostel terminals |
-| `herdr-scroll-read-only` | boolean | t | scroll herdr's history from a read-only Ghostel buffer |
-| `herdr-wheel-lines` | integer | 3 | lines one wheel step scrolls herdr's history; match `mouse_scroll_lines` |
 | `herdr-terminal-quiet-exit-regexps` | list of regexps | detach and exited-terminal lines | CLI lines that end an attachment without a warning |
 | `herdr-entry-label-decorations` | list of regexps | Oh My Pi's title preamble | taken off the front of a terminal title used as a label |
 
@@ -270,11 +253,9 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `herdr-workspace-label-function` | function | `herdr-default-workspace-label` | the herdr workspace label for a directory; the default is its name |
+| `herdr-workspace-label-function` | function | `herdr-default-workspace-label` | the workspace label for a directory, which an agent started there carries as its `ws` label; the default is the directory's name |
 | `herdr-current-workspace-label-function` | function | `herdr-default-current-workspace-label` | the current editor workspace's label; the default labels the current project |
 | `herdr-agent-workspace-buffer-predicate` | function | `herdr-agent-workspace-buffer-p` | whether a buffer is in the current workspace; the default asks `persp-mode` |
-| `herdr-attach-session-workspace-policy` | `mirror` or `merge` | `mirror` | group `herdr-attach-session` by herdr workspace, or by `herdr-workspace-label` |
-| `herdr-workspace-open-function` | function or nil | nil | opens an editor workspace for each group `herdr-attach-session` attaches |
 
 ### Agent options
 
@@ -310,14 +291,14 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 | `herdr-status-refresh-delay` | number | 0.4 | idle seconds before an event-driven redraw |
 | `herdr-status-input-settle` | number | 1.0 | seconds without input before a background redraw |
 | `herdr-status-new-harness` | string | `"claude"` | the harness `n` starts away from a row |
-| `herdr-status-rename-prefill` | boolean | t | whether `R` starts from the agent's current name, as its title, or the pane's current label |
-| `herdr-status-sections` | list of `recent`, `herds`, `agents`, `panes`, `sessions` | all five, in that order | the sections the dashboard draws, in order |
+| `herdr-status-rename-prefill` | boolean | t | whether `R` starts from the agent's current name, as its title, or the plain terminal's `name` label |
+| `herdr-status-sections` | list of `recent`, `herds`, `agents`, `terminals` | all four, in that order | the sections the dashboard draws, in order |
 | `herdr-status-expanded-states` | list of strings | `("working")` | states whose rows are expanded when first drawn; nil starts all collapsed. A row opened or closed by hand keeps its state across redraws |
 | `herdr-status-show-details` | boolean | nil | show metadata under expanded rows |
 | `herdr-status-counted-states` | list of strings | `("working" "blocked")` | states the `Agents` heading counts |
 | `herdr-status-state-order` | list of strings | `("working" "blocked" "idle" "done")` | the order states sort in |
-| `herdr-status-sorts` | alist of `(NAME . FUNCTION)` | state, name, harness, pane, session, model, context, updated, directory | keys `herdr-status-sort-by` offers |
-| `herdr-status-groups` | alist of `(NAME . FUNCTION)` | project, directory, session, harness, model, state | units `herdr-status-group-by` offers, and the fields `f` filters by |
+| `herdr-status-sorts` | alist of `(NAME . FUNCTION)` | state, name, harness, terminal, model, context, updated, directory | keys `herdr-status-sort-by` offers |
+| `herdr-status-groups` | alist of `(NAME . FUNCTION)` | project, directory, workspace, harness, model, state | units `herdr-status-group-by` offers, and the fields `f` filters by |
 | `herdr-status-preview-lines` | integer | 16 | lines of recent output a preview shows; 0 turns previews off |
 | `herdr-status-preview-read-lines` | integer | 160 | lines read to find them |
 | `herdr-status-preview-ignore-regexps` | list of regexps | rules, prompts, status bars, tool calls | lines a preview drops |
@@ -326,10 +307,10 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 | `herdr-status-preview-status-regexp` | regexp | harness status and timing lines | lines drawn in `herdr-status-preview-status` |
 | `herdr-status-preview-rule` | string | `"┃"` | drawn down a preview's left edge in the agent's colour |
 | `herdr-status-preview-spacing` | natnum | 3 | pixels of space above a preview |
-| `herdr-usage-model-token` | string | `"model"` | the pane metadata token the model column reads |
-| `herdr-usage-effort-token` | string | `"effort"` | the pane metadata token the effort column reads |
+| `herdr-usage-model-token` | string | `"model"` | the terminal label the model column reads |
+| `herdr-usage-effort-token` | string | `"effort"` | the terminal label the effort column reads |
 | `herdr-usage-effort-levels` | list of strings | low, medium, high, xhigh, max | effort suffixes split off a reported model after a slash |
-| `herdr-usage-context-token` | string | `"context"` | the pane metadata token the context column reads |
+| `herdr-usage-context-token` | string | `"context"` | the terminal label the context column reads |
 | `herdr-status-updated-formats` | cons of two format strings | `("%H:%M" . "%b %e")` | how the updated column draws a time from today, and an earlier one |
 | `herdr-read-agent-name-width` | float or natnum | 0.4 | how wide a name may be while an agent is read: a share of the frame, or columns |
 
@@ -337,10 +318,10 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `herdr-status-columns` | alist of `(FIELD . PLIST)` | pane, project, workspace, branch, model, effort, context, updated, directory | the fields after the harness; plist keys `:value`, `:face`, `:width` |
-| `herdr-status-workspace-columns` | list of fields | pane, branch, model, effort, context, updated, directory | the fields of `herdr-status-columns` a project's dashboard draws; `c` toggles them there |
-| `herdr-status-global-columns` | list of fields | pane, project, branch, model, effort, context, updated, directory | the fields a global dashboard draws; `c` toggles them there |
-| `herdr-status-column-widths` | alist of `(FIELD . COLUMNS)` | `((project . 20) (workspace . 20) (branch . 20))` | the widest a field may be before it is cut |
+| `herdr-status-columns` | alist of `(FIELD . PLIST)` | terminal, project, branch, model, effort, context, updated, directory | the fields after the harness; plist keys `:value`, `:face`, `:width` |
+| `herdr-status-workspace-columns` | list of fields | terminal, branch, model, effort, context, updated, directory | the fields of `herdr-status-columns` a project or workspace dashboard draws; `c` toggles them there |
+| `herdr-status-global-columns` | list of fields | terminal, project, branch, model, effort, context, updated, directory | the fields a global dashboard draws; `c` toggles them there |
+| `herdr-status-column-widths` | alist of `(FIELD . COLUMNS)` | `((project . 20) (branch . 20))` | the widest a field may be before it is cut |
 | `herdr-status-name-width` | natnum or nil | nil | the widest a name may be; nil allows a third of the window |
 | `herdr-status-echo-cut-fields` | boolean | t | echo a cut field's whole value as point crosses it |
 | `herdr-status-field-glyphs` | alist of `(FIELD CANDIDATE...)` | Nerd Font, then Unicode, then ASCII | glyphs leading each field |
@@ -358,7 +339,6 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `herdr-agent-placement` | `workspace` or `tab` | `workspace` | whether an agent started from Emacs gets a herdr workspace of its own or a tab in the project's workspace |
 | `herdr-agent-claude-projects-directory` | directory | `"~/.claude/projects/"` | where Claude Code keeps its sessions, read by resume |
 | `herdr-agent-codex-directory` | directory | `"~/.codex/"` | where Codex keeps its sessions and their index |
 | `herdr-agent-session-limit` | natnum | 200 | how many recent sessions of a harness resume looks through |
@@ -375,13 +355,13 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 | `herdr-status-label-quiet` | a name Emacs has no buffer for |
 | `herdr-status-attached` | the attached marker |
 | `herdr-status-path` | directories |
-| `herdr-status-meta` | pane, workspace, branch and other trailing fields |
+| `herdr-status-meta` | terminal, branch and other trailing fields |
 | `herdr-status-detail-key` | field names in expanded metadata |
 | `herdr-status-active-filter` | active filters in the `Agents` heading |
 | `herdr-status-preview-status` | a harness's status lines in a preview |
 | `herdr-status-state-idle` | `idle` |
 | `herdr-status-state-working` | `working` |
-| `herdr-status-state-blocked` | `blocked`, and unreachable sessions |
+| `herdr-status-state-blocked` | `blocked`, and an unreachable core |
 | `herdr-status-state-done` | `done` |
 | `herdr-status-state-unknown` | any other state |
 | `herdr-status-harness-claude` | the Claude Code mark |
@@ -398,16 +378,16 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 | `herdr-attach-functions` | the entry | before an entry is attached as a plain terminal; the first to return a buffer claims it |
 | `herdr-terminal-focus-functions` | nothing, in the terminal buffer | once point is at the terminal's prompt |
 | `herdr-status-updated-functions` | the entry | when the updated column is drawn or sorted; the first time wins over the revision the dashboard saw change |
-| `herdr-usage-functions` | the entry | whenever an agent's model, effort or context is read; per key, the first answer wins over the pane's metadata tokens |
+| `herdr-usage-functions` | the entry | whenever an agent's model, effort or context is read; per key, the first answer wins over the terminal's labels |
 | `herdr-entry-annotation-functions` | the entry | when a completion annotation is built; return a string to append |
-| `herdr-session-functions` | nothing | to list the entries of the session in scope; default `herdr-agent-sessions` |
+| `herdr-session-functions` | nothing | to list the core's entries; default `herdr-agent-sessions` |
 | `herdr-agent-event-functions` | server key, event type, agent entry | after each terminal event |
-| `herdr-agent-handoff-functions` | server key, alist of old to new terminal ids | once a server that went away answers again and its terminals are carried over |
+| `herdr-agent-reconnect-functions` | server key | once a core that went away answers again and its events are followed again |
 | `herdr-send-context-functions` | the agent entry | to provide context; the first string wins |
 | `herdr-message-compose-functions` | target, message, context | to build the prompt; the first string wins |
 | `herdr-message-preface-functions` | the agent target | to add text between a quoted selection and the message; every string is kept, out of the history, and a message with one may be empty |
 | `herdr-message-shown-functions` | the agent target, in the buffer written from | to say that buffer already shows the agent, which leaves its terminal alone |
-| `herdr-status-sections-functions` | agents, widths, tab index, workspace index | inside the dashboard, above `Recent` |
+| `herdr-status-sections-functions` | agents, widths | inside the dashboard, above `Recent` |
 | `herdr-status-refresh-hook` | nothing, in the dashboard | after a redraw |
 | `herdr-status-redraw-inhibit-functions` | nothing, in the dashboard | before a redraw; any non-nil answer defers it |
 | `herdr-herd-protocol-functions` | the herd | when a member joins; return a paragraph to add |
@@ -421,10 +401,9 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 | `herdr-agent-harnesses` | harness descriptors keyed by kind: `claude`, `codex`, `pi`, `omp` |
 | `herdr-status-predicates` | the dashboard's named filters: `project`, `workspace`, `attached` |
 | `herdr-message-history` | messages sent to agents, most recent first |
-| `herdr-attach-session-workspace` | the value `herdr-workspace-open-function` returned, while a group is attached |
 | `herdr-entries-in-scope-function` | returns the entries a command reads a target from; the dashboard binds it to what it shows |
 | `herdr-current-agent` | the current buffer's primary agent target, buffer-local |
-| `herdr-terminal-id`, `herdr-terminal-session`, `herdr-terminal-server-key` | the terminal an attached buffer shows, buffer-local |
+| `herdr-terminal-id`, `herdr-terminal-server-key` | the terminal an attached buffer shows, buffer-local |
 
 ## Lisp interface
 
@@ -440,45 +419,49 @@ recent one.
 | `herdr-agent-continue` | continue a harness's latest session: `(KIND NAME &key ...)` |
 | `herdr-agent-resume` | resume a session: `(KIND NAME REFERENCE &key ...)` |
 | `herdr-agent-start-session` | start with explicit arguments: `(KIND NAME &key ... args)` |
-| `herdr-agent-start-in-pane` | start in an existing pane: `(KIND NAME PANE &key ...)` |
-| `herdr-agent-adopt` | take up a running agent: `(AGENT &key session server-key attach display)` |
-| `herdr-agent-detach` | let go of a session record, leaving the pane running |
-| `herdr-agent-stop`, `herdr-agent-stop-all` | close an agent's pane, or every agent's on the current server |
-| `herdr-agent-switch` | focus a target in herdr and show it |
-| `herdr-agent-rename` | rename a target; herdr takes a title as its slug, and the pane keeps it as typed in its `title` token |
+| `herdr-agent-adopt` | take up a running agent: `(AGENT &key server-key attach display)` |
+| `herdr-agent-detach` | let go of a session record, leaving the terminal running |
+| `herdr-agent-stop`, `herdr-agent-stop-all` | end and remove an agent's terminal, or every agent's |
+| `herdr-agent-switch` | show a target's buffer, attaching it first |
+| `herdr-agent-rename` | rename a target: its `name` label takes a title's slug, and its `title` label the title as typed |
 | `herdr-agent-name-slug`, `herdr-agent-title` | a title as a herdr agent name, and a name as its title |
 | `herdr-agent-status` | a target's herdr record plus its adapter's `:status` fields |
 | `herdr-agent-prompt` | send text as a prompt, keeping a draft where it can |
-| `herdr-agent-send-text`, `herdr-agent-paste` | write text to the target's pane, raw or as a paste |
+| `herdr-agent-send-text`, `herdr-agent-paste` | write text to the target's attached terminal, raw or as a paste |
+| `herdr-agent-run` | paste text into the target's terminal and press `Return` |
+| `herdr-agent-close-terminal` | end a terminal's program and remove the terminal |
 | `herdr-agent-send-keys`, `herdr-agent-type-keys` | send key names at once, or one at a time |
 | `herdr-agent-escape`, `herdr-agent-newline` | send `Escape` or `Return` |
 | `herdr-agent-read`, `herdr-agent-draft` | a target's visible screen, or the draft in its prompt |
-| `herdr-agent-list` | the agents a server reports |
+| `herdr-agent-list` | the agents the core reports |
 | `herdr-agent-find`, `herdr-agent-resolve-session` | the session record for a target |
 | `herdr-agent-register-harness` | add or replace a harness descriptor |
 | `herdr-agent-register-adapter`, `herdr-agent-unregister-adapter`, `herdr-agent-adapter` | manage adapters |
 | `herdr-agent-set-adapter-state` | store an adapter's own state on a session |
 
-### Entries, sessions and terminals
+### Entries and terminals
 
 | Function | Does |
 | --- | --- |
-| `herdr-sessions` | the entries `herdr-session-functions` report on every server, agents by default |
-| `herdr-read-agent`, `herdr-read-entry`, `herdr-read-session` | read an agent, an entry or a session with completion |
+| `herdr-terminals` | the core's live terminal records |
+| `herdr-terminal-entries` | every terminal as an entry: `terminal_id`, `workspace_id` from the `ws` label, `name`, `agent` for an agent, `cwd`, `tokens` holding the labels |
+| `herdr-agents`, `herdr-agent-get` | the terminals running agents as entries, or one terminal's entry |
+| `herdr-sessions` | the entries `herdr-session-functions` report, agents by default |
+| `herdr-read-agent`, `herdr-read-entry` | read an agent or an entry with completion |
 | `herdr-visit` | show an entry, attaching it first |
 | `herdr-attach-entry`, `herdr-attach-terminal` | attach an entry, or a terminal id |
+| `herdr-attach-command` | the `hc attach` command line an attachment runs |
 | `herdr-terminal-buffer` | the live buffer showing a terminal |
-| `herdr-retarget-terminals` | move buffers and attachments from old terminal ids to new ones on a server |
 | `herdr-entry-label`, `herdr-entry-directory` | an entry's name and working directory |
-| `herdr-session-for` | the session a directory routes to |
-| `herdr-assign-project` | assign a project root to a session from Lisp |
-| `herdr-with-session` | run code against another session |
-| `herdr-all-sessions` | every session Emacs knows of or finds a socket for |
+| `herdr-workspace-label`, `herdr-current-workspace-label` | the `ws` label for a directory, and for the current editor workspace |
+| `herdr-terminal-submit`, `herdr-terminal-text` | paste a command into a terminal and press `Return`, or read its screen and history, through the core |
 | `herdr-terminal-goto-prompt`, `herdr-terminal-screen` | go to an attached terminal's prompt, or read its screen |
 | `herdr-terminal-send`, `herdr-terminal-paste` | type or paste into an attached terminal |
-| `herdr-request`, `herdr-subscribe` | call a socket method, or follow the terminal events applied to their records, optionally told when the server ends the subscription |
+| `herdr-request`, `herdr-subscribe` | call a socket method, or follow the terminal events applied to their records, optionally told when the core ends the subscription |
+| `herdr-socket-file`, `herdr-server-key` | the socket Emacs talks to, and its canonical identity |
 
-`herdr-api.el` defines one `herdr-api-` function per herdr socket API method.
+`herdr-api.el` defines one `herdr-api-` function per herdr-core socket API method, generated from
+`hc schema`.
 
 ### Dashboard and herds
 
@@ -490,7 +473,7 @@ recent one.
 | `herdr-status-redraw-cached` | redraw every dashboard from its last fetch |
 | `herdr-status-cached-agents`, `herdr-status-visible-agents` | the last redraw's agents, all or filtered |
 | `herdr-status-harness-glyph` | a harness's vendor mark |
-| `herdr-usage`, `herdr-usage-reported` | an agent's model, effort and context, as answered or as its pane reports them |
+| `herdr-usage`, `herdr-usage-reported` | an agent's model, effort and context, as answered or as its labels report them |
 | `herdr-usage-figure`, `herdr-usage-parse`, `herdr-usage-count`, `herdr-usage-share` | write and read a context figure such as `136k/200k` |
 | `herdr-status-label` | an agent's name in the dashboard's colour: foreground, attached or neither |
 | `herdr-status-state-mark` | an agent's state glyph in its state's colour, two columns wide |
@@ -503,9 +486,10 @@ recent one.
 
 | Path or buffer | Holds |
 | --- | --- |
-| `herdr-state-file` | project-to-session assignments stored by `herdr-assign-project-session` |
+| `herdr-agent-names-file` | the titles named agents go by, kept by harness session; `herdr/agent-names.eld` under `user-emacs-directory` by default |
 | `bin/herdr-herd` | the helper herd members run: `list`, `members`, `peers`, `of`, `join`, `leave`, `say`, `tell` |
 | `*herdr-status*` | the dashboard, named by `herdr-status-buffer-name` |
 | `*herdr message*` | a message being written in full |
 | `*herdr-errors*` | CLI errors and output from failed Ghostel attachments |
-| `*herdr agent: PANE WORKTREE BRANCH*` | an attached agent's terminal; `*herdr pane: …*` for a plain pane |
+| `*herdr-update*` | `hc update` run by `herdr-update` |
+| `*herdr agent: TERMINAL WORKTREE BRANCH*` | an attached agent's terminal, as `*herdr agent: t7 fix-parser main*`; `*herdr terminal: …*` for a plain terminal |

@@ -9,12 +9,13 @@
 
 ;;; Commentary:
 
-;; A Magit-style dashboard over every herdr server Emacs knows about.
+;; A Magit-style dashboard over the terminals of the herdr-core server.
 ;; Sections collapse, the agent list filters, and each agent expands into
 ;; the metadata herdr and its adapters report for it.
 ;;
 ;;   M-x herdr-status
 ;;   M-x herdr-project-status
+;;   M-x herdr-workspace-status
 ;;
 ;; `herdr-status-predicates' is the filter extension point.
 
@@ -201,9 +202,8 @@ preference, of which the first the display can show is drawn."
   :group 'herdr-status)
 
 (defcustom herdr-status-field-glyphs
-  '((pane "\ueae3" "▣" "#")
+  '((terminal "\uea85" "▣" "#")
     (project "\uea62" "◫" "")
-    (workspace "\uea85" "▤" "")
     (branch "\uf126" "\ue0a0" "⎇" "@")
     (model "\U000F035B" "◆" "*")
     (effort "\U000F140B" "⚡" "~")
@@ -232,7 +232,7 @@ gives the field."
   :type '(repeat (repeat string))
   :group 'herdr-status)
 
-(defcustom herdr-status-column-widths '((project . 20) (workspace . 20) (branch . 20))
+(defcustom herdr-status-column-widths '((project . 20) (branch . 20))
   "How many columns a field may take before it is cut short, keyed by field.
 A field named here is cut to that width and carries what was cut in the
 echo area as point crosses it; a field left out takes the widest value
@@ -426,17 +426,21 @@ keystrokes stalls the typing; this keeps it until the user has stopped."
 
 ;;;; State
 
-(defvar-local herdr-status--session-records nil
-  "Server records in the dashboard's scope at the last refresh.")
-
 (defvar-local herdr-status--entries nil
-  "Session entries in the dashboard's scope at the last refresh.")
+  "Terminal entries in the dashboard's scope at the last refresh.")
 
-(defvar-local herdr-status--panes nil
-  "Agentless panes in the dashboard's scope at the last refresh.")
+(defvar-local herdr-status--terminals nil
+  "Terminals running no agent in the dashboard's scope at the last refresh.")
+
+(defvar-local herdr-status--unreachable nil
+  "The error the last refresh read the core with, or nil when it answered.")
 
 (defvar-local herdr-status--project-root nil
   "Project root limiting this dashboard, or nil for all projects.")
+
+(defvar-local herdr-status--workspace nil
+  "Workspace label limiting this dashboard, or nil for every workspace.
+A terminal is in the workspace its `ws' label names.")
 
 (defvar-local herdr-status--filters nil
   "Active filters, each a cons of a name and a predicate.")
@@ -486,65 +490,29 @@ refresh starts.")
 
 ;;;; Collection
 
-(defun herdr-status--session-record (session)
-  "Return the dashboard record of SESSION and the server answering for it."
-  (let ((herdr-socket-path (if (equal session herdr-session)
-                               herdr-socket-path
-                             nil))
-        (herdr-session (or session herdr-session)))
-    (let ((key (herdr-server-key)))
-      (if (not (herdr-available-p))
-          `((key . ,key) (session . ,session) (reachable))
-        (condition-case err
-            `((key . ,key)
-              (session . ,session)
-              (reachable . t)
-              (snapshot . ,(herdr-snapshot)))
-          (herdr-error
-           `((key . ,key)
-             (session . ,session)
-             (reachable . t)
-             (error . ,(error-message-string err)))))))))
-
-(defun herdr-status--collect-sessions ()
-  "Return one record per session in `herdr-all-sessions'."
-  (mapcar #'herdr-status--session-record (herdr-all-sessions)))
-
 (defun herdr-status--collect-entries ()
-  "Return every session entry, ignoring an unreachable server."
-  (condition-case nil
-      (herdr-sessions)
-    (herdr-error nil)))
+  "Return every terminal entry, recording whether the core answered."
+  (let ((herdr--session-read-functions
+         (list (lambda (_core error)
+                 (setq herdr-status--unreachable
+                       (and error (error-message-string error)))))))
+    (condition-case nil
+        (herdr-sessions)
+      (herdr-error nil))))
 
-(defun herdr-status--snapshot-index (field key servers)
-  "Return a table of SERVERS' FIELD records, keyed by server and KEY.
-SERVERS are the records `herdr-status--collect-sessions' produced."
-  (let ((table (make-hash-table :test #'equal)))
-    (dolist (server servers table)
-      (dolist (record (alist-get field (alist-get 'snapshot server)))
-        (puthash (cons (alist-get 'key server) (alist-get key record))
-                 record table)))))
+(defun herdr-status--collect-terminals ()
+  "Return the core's terminals running no agent, as entries.
+A core that cannot be read answers none."
+  (condition-case nil
+      (let ((server (herdr-server-key)))
+        (mapcar (lambda (terminal)
+                  (cons (cons 'server_key server) (herdr--terminal-entry terminal)))
+                (cl-remove-if #'herdr--terminal-agent-p (herdr-terminals))))
+    (herdr-error nil)))
 
 (defun herdr-status--agents (entries)
   "Return the ENTRIES that are running an agent."
   (cl-remove-if-not (lambda (entry) (alist-get 'agent entry)) entries))
-
-(defun herdr-status--orphan-panes (servers entries)
-  "Return SERVERS' panes that no agent in ENTRIES occupies.
-Each pane is returned stamped with its server key."
-  (let ((claimed (make-hash-table :test #'equal))
-        panes)
-    (dolist (entry entries)
-      (when-let* ((pane (alist-get 'pane_id entry)))
-        (puthash (cons (herdr--entry-server entry) pane) t claimed)))
-    (dolist (server servers (nreverse panes))
-      (dolist (pane (alist-get 'panes (alist-get 'snapshot server)))
-        (unless (gethash (cons (alist-get 'key server) (alist-get 'pane_id pane))
-                         claimed)
-          (push (append (list (cons 'server_key (alist-get 'key server))
-                              (cons 'session (alist-get 'session server)))
-                        pane)
-                panes))))))
 
 ;;;; Choice menus
 
@@ -683,16 +651,13 @@ the first group's chosen items show their place in that order."
 
 (transient-define-prefix herdr-status-choice-menu ()
   "Change a choice key by key and apply it once it is made."
-  [[:description
-    herdr-status--choice-first-heading
-    :setup-children
-    herdr-status--choice-first-suffixes]
-   [:if
-    herdr-status--choice-second-heading
-    :description
-    herdr-status--choice-second-heading
-    :setup-children
-    herdr-status--choice-second-suffixes]]
+  [[:class transient-column
+           :description herdr-status--choice-first-heading
+           :setup-children herdr-status--choice-first-suffixes]
+   [:class transient-column
+           :if herdr-status--choice-second-heading
+           :description herdr-status--choice-second-heading
+           :setup-children herdr-status--choice-second-suffixes]]
   [:class transient-row
           ("RET" "apply" herdr-status-choice-apply)
           ("DEL" "none" herdr-status-choice-clear :transient t)])
@@ -748,12 +713,22 @@ answers for no project rather than taking the dashboard down."
                   (entry-root (herdr-status--project-root cwd)))
         (herdr--same-directory-p root entry-root)))))
 
-(defun herdr-status--workspace-predicate ()
-  "Return a predicate keeping agents in the current editor workspace."
-  (let ((label (herdr-current-workspace-label)))
+(defun herdr-status--workspace-predicate (&optional label)
+  "Return a predicate keeping terminals in the workspace labelled LABEL.
+LABEL defaults to the current editor workspace's; a terminal is in the
+workspace its `ws' label names."
+  (let ((label (or label (herdr-current-workspace-label))))
     (lambda (entry)
-      (when-let* ((cwd (herdr-entry-directory entry)))
-        (equal label (herdr-workspace-label cwd))))))
+      (equal label (alist-get 'workspace_id entry)))))
+
+(defun herdr-status--scope-predicate ()
+  "Return the predicate keeping what this dashboard's scope holds, or nil.
+A workspace dashboard keeps the terminals labelled with its workspace,
+a project dashboard those working in its project."
+  (cond (herdr-status--workspace
+         (herdr-status--workspace-predicate herdr-status--workspace))
+        (herdr-status--project-root
+         (herdr-status--project-predicate herdr-status--project-root))))
 
 (defvar herdr-status-predicates
   `((project . ,#'herdr-status--project-predicate)
@@ -761,7 +736,7 @@ answers for no project rather than taking the dashboard down."
     (attached . ,(lambda () (lambda (entry) (herdr--entry-buffer entry)))))
   "Named filters the dashboard offers.
 Each element maps a symbol to a function of no arguments.  That function
-may prompt and returns a predicate of one session entry, or nil to add
+may prompt and returns a predicate of one terminal entry, or nil to add
 no filter.  Adding an element makes a custom filter available to
 `herdr-status-add-filter' and the filter menu.")
 
@@ -780,8 +755,7 @@ no filter.  Adding an element makes a custom filter available to
   '(("state" . herdr-status--state-key)
     ("name" . herdr-status--label-key)
     ("harness" . herdr-status--harness-key)
-    ("pane" . herdr-status--pane-key)
-    ("session" . herdr-status--session-name)
+    ("terminal" . herdr-status--terminal-key)
     ("model" . herdr-status--model-key)
     ("context" . herdr-status--context-key)
     ("updated" . herdr-status--updated-key)
@@ -807,7 +781,7 @@ reports the agents in.")
 (defcustom herdr-status-groups
   '(("project" . herdr-status--project-group)
     ("directory" . herdr-status--directory-key)
-    ("session" . herdr-status--session-name)
+    ("workspace" . herdr-status-column-workspace)
     ("harness" . herdr-status--harness-key)
     ("model" . herdr-status--model)
     ("state" . herdr-status--state))
@@ -851,13 +825,13 @@ by each of them."
   "Return ENTRY's harness."
   (or (alist-get 'agent entry) ""))
 
-(defun herdr-status--pane-key (entry)
-  "Return ENTRY's pane, padded so pane 9 comes before pane 10."
-  (let ((pane (or (alist-get 'pane_id entry) "")))
-    (if (string-match "\\([^0-9]*\\)\\([0-9]+\\)\\'" pane)
-        (format "%s%08d" (match-string 1 pane)
-                (string-to-number (match-string 2 pane)))
-      pane)))
+(defun herdr-status--terminal-key (entry)
+  "Return ENTRY's terminal, padded so t9 comes before t10."
+  (let ((terminal (or (alist-get 'terminal_id entry) "")))
+    (if (string-match "\\([^0-9]*\\)\\([0-9]+\\)\\'" terminal)
+        (format "%s%08d" (match-string 1 terminal)
+                (string-to-number (match-string 2 terminal)))
+      terminal)))
 
 (defun herdr-status--directory-key (entry)
   "Return the directory ENTRY works in."
@@ -994,7 +968,7 @@ The marker carries the space separating it from the state glyph, so a nil
 
 (defun herdr-status--state-column (entry)
   "Return the glyph standing for ENTRY's state, in that state's face.
-A pane running no agent has no state to report and is left blank there."
+A terminal running no agent has no state to report and is left blank there."
   (let* ((state (herdr-status--state entry))
          (glyph (herdr-status-glyph (herdr-status--state-glyph state))))
     (if (not (alist-get 'agent entry))
@@ -1036,7 +1010,7 @@ ceiling, and nil makes that a third of the window the dashboard is in."
 
 (defun herdr-status-label (entry &optional entries)
   "Return ENTRY's name in the face the dashboard draws it in.
-The foreground agent is picked from ENTRIES, every session when nil."
+The foreground agent is picked from ENTRIES, every terminal when nil."
   (let ((herdr-status--entries (or entries (herdr-sessions))))
     (propertize (or (herdr--entry-label entry) "")
                 'face (herdr-status--label-face
@@ -1271,9 +1245,8 @@ agent that has not changed since the dashboard first saw it has none."
     "~"))
 
 (defcustom herdr-status-columns
-  '((pane :value herdr-status-column-pane)
+  '((terminal :value herdr-status-column-terminal)
     (project :value herdr-status--project-group)
-    (workspace :value herdr-status-column-workspace)
     (branch :value herdr-status--branch)
     (model :value herdr-status--model)
     (effort :value herdr-status--effort)
@@ -1285,9 +1258,7 @@ agent that has not changed since the dashboard first saw it has none."
 Each entry is a symbol naming the field and a plist:
 
   :value   a function of the entry, or of the entry and the redraw's
-           context plist, answering with the field's text or nil.  The
-           context carries `:workspaces', the table resolving a
-           workspace label.
+           context plist, answering with the field's text or nil.
   :face    the face the text is drawn in, `herdr-status-meta' by default.
   :width   `shared' - the default - measures the field across every row
            and gives them all one width; `own' gives each row the width
@@ -1301,17 +1272,15 @@ a field added here is drawn whole without touching either."
   :group 'herdr-status)
 
 (defcustom herdr-status-workspace-columns
-  '(pane branch model effort context updated directory)
-  "The fields of `herdr-status-columns' a project's dashboard draws.
-The project is left out, as every row would repeat it, and so is the
-workspace label: an agent's own workspace carries the agent's name,
-which the row already leads with.  \\[herdr-status-columns-menu] shows or
-hides each field."
+  '(terminal branch model effort context updated directory)
+  "The fields of `herdr-status-columns' a project or workspace dashboard draws.
+The project is left out, as every row would repeat it.
+\\[herdr-status-columns-menu] shows or hides each field."
   :type '(repeat symbol)
   :group 'herdr-status)
 
 (defcustom herdr-status-global-columns
-  '(pane project branch model effort context updated directory)
+  '(terminal project branch model effort context updated directory)
   "The fields of `herdr-status-columns' a global dashboard draws.
 \\[herdr-status-columns-menu] shows or hides each field."
   :type '(repeat symbol)
@@ -1319,7 +1288,7 @@ hides each field."
 
 (defun herdr-status--columns-variable ()
   "Return the option naming the fields this dashboard's scope draws."
-  (if herdr-status--project-root
+  (if (or herdr-status--project-root herdr-status--workspace)
       'herdr-status-workspace-columns
     'herdr-status-global-columns))
 
@@ -1364,13 +1333,13 @@ global."
    (lambda (shown)
      (herdr-status--show-columns (mapcar #'car shown)))))
 
-(defun herdr-status-column-pane (entry)
-  "Return the pane ENTRY runs in."
-  (alist-get 'pane_id entry))
+(defun herdr-status-column-terminal (entry)
+  "Return the herdr-core terminal ENTRY runs in."
+  (alist-get 'terminal_id entry))
 
-(defun herdr-status-column-workspace (entry context)
-  "Return the label of ENTRY's workspace, resolved through CONTEXT."
-  (herdr-status--workspace-label entry (plist-get context :workspaces)))
+(defun herdr-status-column-workspace (entry)
+  "Return the workspace ENTRY's `ws' label names."
+  (alist-get 'workspace_id entry))
 
 (defun herdr-status--column-value (field entry context)
   "Return what FIELD says of ENTRY in CONTEXT, or nil."
@@ -1388,7 +1357,7 @@ global."
   (alist-get field (plist-get widths :fields)))
 
 (defun herdr-status--trailing-columns (entry widths context)
-  "Return the cells that follow ENTRY's session column, on WIDTHS.
+  "Return the cells that follow ENTRY's harness column, on WIDTHS.
 CONTEXT is the redraw's plist, which `herdr-status-columns' reads what
 it needs of from.  A field of its own width comes out as wide as this
 row's value; every other field shares one width with the rows around it."
@@ -1460,37 +1429,19 @@ FIELD names the column in `herdr-status-column-widths', which caps it."
         (cap (and field (herdr-status-column-width field))))
     (if cap (min widest cap) widest)))
 
-(defun herdr-status--workspace-label (entry workspaces)
-  "Return the label of ENTRY's workspace, looked up in WORKSPACES."
-  (let ((record (gethash (cons (herdr--entry-server entry)
-                               (alist-get 'workspace_id entry))
-                         workspaces)))
-    (or (alist-get 'label record)
-        (alist-get 'workspace_id entry))))
-
 (defun herdr-status--directory (entry)
   "Return ENTRY's working directory, shortened for display."
   (when-let* ((cwd (herdr-entry-directory entry)))
     (abbreviate-file-name cwd)))
-
-(defun herdr-status--session-name (entry)
-  "Return the name of the herdr session ENTRY lives on."
-  (or (herdr-session-name (alist-get 'session entry)) "shared"))
-
-(defun herdr-status--session-column (entry width)
-  "Return ENTRY's session name padded to WIDTH, or nil for a lone server."
-  (when (cdr herdr-status--session-records)
-    (herdr-status--pad (herdr-status--session-name entry) width)))
 
 (defun herdr-status--clickable (line)
   "Return LINE lit under the mouse, so a click on it visits its row."
   (add-text-properties 0 (length line) '(mouse-face highlight) line)
   line)
 
-(defun herdr-status--row (entry widths workspaces)
+(defun herdr-status--row (entry widths)
   "Return the single line drawn for ENTRY.
-WIDTHS is what `herdr-status--widths' answered, and WORKSPACES resolves
-the workspace label."
+WIDTHS is what `herdr-status--widths' answered."
   (herdr-status--clickable
    (concat
     (herdr-status--attached-column entry)
@@ -1499,29 +1450,25 @@ the workspace label."
      (delq nil
            (append
             (list (herdr-status--label-column entry (plist-get widths :label))
-                  (herdr-status--harness-column entry (plist-get widths :harness))
-                  (herdr-status--session-column entry (plist-get widths :session)))
-            (herdr-status--trailing-columns entry widths
-                                            (list :workspaces workspaces))))
+                  (herdr-status--harness-column entry (plist-get widths :harness)))
+            (herdr-status--trailing-columns entry widths nil)))
      "  "))))
 
-(defun herdr-status-agent-row (entry widths workspaces)
-  "Return the dashboard line for agent ENTRY on WIDTHS, labelled via WORKSPACES.
+(defun herdr-status-agent-row (entry widths)
+  "Return the dashboard line for agent ENTRY on WIDTHS.
 Sections other packages insert through `herdr-status-sections-functions'
 draw an agent on the same columns as the agent list with this."
-  (herdr-status--row entry widths workspaces))
+  (herdr-status--row entry widths))
 
-(defun herdr-status--widths (entries workspaces)
-  "Return the widths fitting ENTRIES, labelled via WORKSPACES.
-The answer carries the label, harness and session widths, which keep a
-floor, and one width per shared field of `herdr-status-columns', which
-take exactly the widest value and zero where no entry has one."
-  (let ((context (list :workspaces workspaces)))
+(defun herdr-status--widths (entries)
+  "Return the widths fitting ENTRIES.
+The answer carries the label and harness widths, which keep a floor,
+and one width per shared field of `herdr-status-columns', which take
+exactly the widest value and zero where no entry has one."
+  (let ((context nil))
     (list :label (herdr-status--name-width entries)
           :harness (herdr-status--width
                     entries (lambda (entry) (alist-get 'agent entry)) 6 'harness)
-          :session (herdr-status--width
-                    entries #'herdr-status--session-name 6 'session)
           :fields
           (delq nil
                 (mapcar
@@ -1537,10 +1484,9 @@ take exactly the widest value and zero where no entry has one."
                  (herdr-status--shown-columns))))))
 
 (defconst herdr-status--detail-fields
-  '(server_key session terminal_id pane_id workspace_id tab_id agent
-               agent_status terminal_title_stripped cwd foreground_cwd title
-               terminal_title focused revision state_labels tokens
-               interactive_ready launch_pending)
+  '(server_key terminal_id workspace_id agent agent_status
+               terminal_title_stripped cwd foreground_cwd title terminal_title
+               revision tokens interactive_ready)
   "Entry fields shown, in order, when an agent is expanded.")
 
 (defconst herdr-status--detail-width
@@ -1581,21 +1527,13 @@ INDENT is how far the line is set in, four columns by default."
                                   (herdr-status--format-value (cdr pair))
                                   indent))))
 
-(defun herdr-status--insert-details (entry tabs workspaces &optional indent)
-  "Insert ENTRY's own metadata, resolving labels through TABS and WORKSPACES.
-INDENT is how far the lines are set in."
+(defun herdr-status--insert-details (entry &optional indent)
+  "Insert ENTRY's own metadata, set in by INDENT."
   (dolist (field herdr-status--detail-fields)
     (herdr-status--insert-field
      (symbol-name field)
      (herdr-status--format-value (alist-get field entry))
      indent))
-  (herdr-status--insert-field
-   "workspace" (herdr-status--workspace-label entry workspaces) indent)
-  (herdr-status--insert-field
-   "tab" (alist-get 'label (gethash (cons (herdr--entry-server entry)
-                                          (alist-get 'tab_id entry))
-                                    tabs))
-   indent)
   (herdr-status--insert-field
    "buffer" (when-let* ((buffer (herdr--entry-buffer entry)))
               (buffer-name buffer))
@@ -1633,21 +1571,19 @@ and the blank lines that survive keep the paragraphs apart."
 
 (defun herdr-status--read-preview (entry)
   "Return ENTRY's recent output as preview lines, asking herdr for it."
-  (when-let* ((pane (alist-get 'pane_id entry)))
+  (when-let* ((terminal (alist-get 'terminal_id entry)))
     (condition-case nil
-        (herdr-with-session (alist-get 'session entry)
-          (herdr-status--preview-lines
-           (herdr-pane-text pane herdr-status-preview-read-lines)))
+        (herdr-status--preview-lines
+         (herdr-terminal-text terminal herdr-status-preview-read-lines))
       (error nil))))
 
 (defun herdr-status--preview (entry)
   "Return ENTRY's preview lines, read again once they are stale.
 A redraw an event asks for comes in bursts, and reading every visible
-pane again in each of them is what makes the dashboard crawl, so what
+terminal again in each of them is what makes the dashboard crawl, so what
 was read stays good for `herdr-status-preview-ttl' seconds."
   (when (> herdr-status-preview-lines 0)
-    (when-let* ((key (or (alist-get 'pane_id entry)
-                         (alist-get 'terminal_id entry))))
+    (when-let* ((key (alist-get 'terminal_id entry)))
       (let ((cached (assoc key herdr-status--previews)))
         (if (and cached
                  (< (float-time (time-since (cadr cached)))
@@ -1688,7 +1624,7 @@ draw time and loaded where it is installed."
   "Insert the last thing ENTRY showed, each line behind RULE.
 A RULE marks the lines as an agent's own words, drawn in that harness's
 colour; without one the lines are set in by its width instead, which is
-what a plain pane's scrollback gets.  A line the harness prints about
+what a plain terminal's scrollback gets.  A line the harness prints about
 itself is drawn apart from the words around it."
   (when-let* ((lines (herdr-status--preview entry)))
     (let ((first (point))
@@ -1725,7 +1661,7 @@ itself is drawn apart from the words around it."
 DETAILS is called with the indent its lines take, and only where
 `herdr-status-show-details' is on, so every row opens on what its
 terminal last showed and nothing else.  Only an agent writes markdown,
-so a bare pane's scrollback is drawn as the lines it came in."
+so a plain terminal's scrollback is drawn as the lines it came in."
   (let ((herdr-status-preview-markdown
          (and herdr-status-preview-markdown (alist-get 'agent entry) t)))
     (herdr-status--insert-preview entry rule))
@@ -1760,18 +1696,17 @@ state it was last in, so this speaks only for a row drawn the first time."
   :type '(repeat string)
   :group 'herdr-status)
 
-(defun herdr-status--insert-agent (entry widths tabs workspaces)
-  "Insert ENTRY as one collapsible row.
-WIDTHS aligns the columns, and TABS and WORKSPACES resolve its labels."
+(defun herdr-status--insert-agent (entry widths)
+  "Insert ENTRY as one collapsible row, its columns aligned on WIDTHS."
   (magit-insert-section (herdr-status-agent
                          entry (not (member (herdr-status--state entry)
                                             herdr-status-expanded-states)))
-    (magit-insert-heading (herdr-status--row entry widths workspaces))
+    (magit-insert-heading (herdr-status--row entry widths))
     (magit-insert-section-body
       (herdr-status--insert-body
        entry herdr-status-preview-rule
        (lambda (indent)
-         (herdr-status--insert-details entry tabs workspaces indent)
+         (herdr-status--insert-details entry indent)
          (herdr-status--insert-adapter entry indent))))))
 
 (defcustom herdr-status-counted-states '("working" "blocked")
@@ -1824,43 +1759,9 @@ only by the heading's own total."
                         'font-lock-face 'herdr-status-active-filter))))
 
 (defun herdr-status--unreachable-summary ()
-  "Return the sessions whose server answered nothing, or nil where all did."
-  (when-let* ((down (seq-remove (lambda (server) (alist-get 'reachable server))
-                                herdr-status--session-records)))
-    (propertize (format "  · %s unreachable"
-                        (string-join (mapcar #'herdr-status--session-name down)
-                                     " "))
-                'font-lock-face 'herdr-status-state-blocked)))
-
-(defun herdr-status--insert-sessions ()
-  "Insert one collapsible entry per herdr session in the dashboard's scope."
-  (magit-insert-section (herdr-status-sessions nil t)
-    (magit-insert-heading
-      (concat (propertize (format "Sessions %d" (length herdr-status--session-records))
-                          'font-lock-face 'magit-section-heading)
-              (herdr-status--unreachable-summary)))
-    (dolist (server herdr-status--session-records)
-      (let ((snapshot (alist-get 'snapshot server)))
-        (magit-insert-section section (herdr-status-session (alist-get 'key server) t)
-                              (oset section keymap 'herdr-status-session-map)
-                              (magit-insert-heading
-                                (herdr-status--clickable
-                                 (format "%s  %s"
-                                         (herdr-status--session-name server)
-                                         (propertize (abbreviate-file-name (alist-get 'key server))
-                                                     'font-lock-face 'herdr-status-path))))
-                              (magit-insert-section-body
-                                (herdr-status--insert-field
-                                 "reachable" (if (alist-get 'reachable server) "yes" "no"))
-                                (herdr-status--insert-field "error" (alist-get 'error server))
-                                (herdr-status--insert-field "version" (alist-get 'version snapshot))
-                                (herdr-status--insert-field
-                                 "protocol"
-                                 (herdr-status--format-value (alist-get 'protocol snapshot)))
-                                (dolist (field '(workspaces tabs panes agents))
-                                  (herdr-status--insert-field
-                                   (symbol-name field)
-                                   (number-to-string (length (alist-get field snapshot)))))))))))
+  "Return a note that the core answered nothing, or nil where it did."
+  (when herdr-status--unreachable
+    (propertize "  · core unreachable" 'font-lock-face 'herdr-status-state-blocked)))
 
 (defun herdr-status-recent-agents ()
   "Return the dashboard's agents in most-recently-used order."
@@ -1871,15 +1772,14 @@ only by the heading's own total."
                            :key #'herdr--entry-target :test #'equal))
                 herdr--recent-session-targets)))
 
-(defun herdr-status--insert-recent (widths tabs workspaces)
-  "Insert the recently used agents, most recent first.
-WIDTHS, TABS, and WORKSPACES are passed through to each row."
+(defun herdr-status--insert-recent (widths)
+  "Insert the recently used agents, most recent first, on WIDTHS."
   (let ((entries (herdr-status-recent-agents)))
     (when entries
       (magit-insert-section (herdr-status-recent)
         (magit-insert-heading (format "Recent %d" (length entries)))
         (dolist (entry entries)
-          (herdr-status--insert-agent entry widths tabs workspaces))))))
+          (herdr-status--insert-agent entry widths))))))
 
 (defun herdr-status--members-heading (label members)
   "Return the heading of a section holding MEMBERS under LABEL."
@@ -1888,10 +1788,10 @@ WIDTHS, TABS, and WORKSPACES are passed through to each row."
                               (if (= 1 (length members)) "" "s"))
                       'font-lock-face 'herdr-status-meta)))
 
-(defun herdr-status--insert-herds (widths tabs workspaces)
+(defun herdr-status--insert-herds (widths)
   "Insert one collapsible section per herd the listed agents form.
-WIDTHS, TABS, and WORKSPACES draw a member on the same columns as the
-agent list.  Nothing is drawn where no agent names a herd."
+WIDTHS draws a member on the same columns as the agent list.  Nothing
+is drawn where no agent names a herd."
   (when-let* ((herds (herdr-herds (herdr-status--agents herdr-status--entries))))
     (magit-insert-section (herdr-status-herds nil t)
       (magit-insert-heading
@@ -1903,11 +1803,10 @@ agent list.  Nothing is drawn where no agent names a herd."
             (herdr-status--members-heading (herdr-herd-label herd) members))
           (magit-insert-section-body
             (dolist (entry members)
-              (herdr-status--insert-agent entry widths tabs workspaces))))))))
+              (herdr-status--insert-agent entry widths))))))))
 
-(defun herdr-status--insert-agents (widths tabs workspaces)
-  "Insert the filtered agent list.
-WIDTHS, TABS, and WORKSPACES are passed through to each row."
+(defun herdr-status--insert-agents (widths)
+  "Insert the filtered agent list on WIDTHS."
   (let ((visible (herdr-status-visible-agents))
         (total (length (herdr-status--agents herdr-status--entries))))
     (magit-insert-section (herdr-status-agents)
@@ -1919,7 +1818,8 @@ WIDTHS, TABS, and WORKSPACES are passed through to each row."
                 (herdr-status--state-summary visible)
                 (herdr-status--group-summary)
                 (herdr-status--sort-summary)
-                (herdr-status--filter-summary)))
+                (herdr-status--filter-summary)
+                (herdr-status--unreachable-summary)))
       (cond
        ((null visible) (insert "  No agent matches.\n"))
        (herdr-status--grouping
@@ -1928,28 +1828,28 @@ WIDTHS, TABS, and WORKSPACES are passed through to each row."
             (magit-insert-heading (herdr-status--members-heading name members))
             (magit-insert-section-body
               (dolist (entry members)
-                (herdr-status--insert-agent entry widths tabs workspaces))))))
+                (herdr-status--insert-agent entry widths))))))
        (t
         (dolist (entry visible)
-          (herdr-status--insert-agent entry widths tabs workspaces)))))))
+          (herdr-status--insert-agent entry widths)))))))
 
-(defun herdr-status--insert-panes (widths workspaces)
-  "Insert the panes running no agent, labelled through WORKSPACES.
-WIDTHS holds the same column widths the agents are drawn on, so a pane
-lines up with them."
-  (let ((panes herdr-status--panes))
-    (when panes
-      (magit-insert-section (herdr-status-panes nil t)
-        (magit-insert-heading (format "Panes %d" (length panes)))
-        (dolist (pane panes)
-          (magit-insert-section (herdr-status-pane pane t)
-            (magit-insert-heading (herdr-status--row pane widths workspaces))
+(defun herdr-status--insert-terminals (widths)
+  "Insert the terminals running no agent.
+WIDTHS holds the same column widths the agents are drawn on, so a
+terminal lines up with them."
+  (let ((terminals herdr-status--terminals))
+    (when terminals
+      (magit-insert-section (herdr-status-terminals nil t)
+        (magit-insert-heading (format "Terminals %d" (length terminals)))
+        (dolist (terminal terminals)
+          (magit-insert-section (herdr-status-terminal terminal t)
+            (magit-insert-heading (herdr-status--row terminal widths))
             (magit-insert-section-body
               (herdr-status--insert-body
-               pane nil
+               terminal nil
                (lambda (indent)
                  (herdr-status--insert-alist
-                  pane '(server_key session) indent))))))))))
+                  terminal '(server_key) indent))))))))))
 
 ;;;; Mode
 
@@ -1970,7 +1870,6 @@ are bound by that package and unbound where it is not installed."
   "x" #'herdr-status-stop
   "X" #'herdr-status-restart
   "B" #'herdr-status-branch
-  "M" #'herdr-status-move
   "r" #'herdr-status-resume
   "f" #'herdr-status-filter
   "O" #'herdr-status-sort
@@ -1984,9 +1883,7 @@ are bound by that package and unbound where it is not installed."
   "i" #'herdr-status-toggle-details
   "g" #'herdr-status-refresh
   "p" #'herdr-status-toggle-project
-  "S" #'herdr-session-dispatch
-  "M-S" #'herdr-session-start
-  "Z" #'herdr-status-restart-server
+  "Z" #'herdr-restart-server
   "M-Z" #'herdr-update
   "q" #'herdr-status-quit)
 
@@ -2074,7 +1971,7 @@ this a redraw calls itself from inside its own requests until Emacs
 runs out of stack.")
 
 (defun herdr-status-refresh ()
-  "Re-fetch every known herdr server and redraw the dashboard."
+  "Re-fetch the herdr-core terminals and redraw the dashboard."
   (interactive)
   (unless (derived-mode-p 'herdr-status-mode)
     (user-error "Not a herdr status buffer"))
@@ -2088,16 +1985,16 @@ runs out of stack.")
 
 (defun herdr-status--visibility-key (section)
   "Return the key SECTION's visibility is kept under across redraws.
-An agent or pane row goes by its terminal, since herdr reports the rest
+An agent or terminal row goes by its terminal, since herdr reports the rest
 of its record anew on every fetch; any other section by its value.  Each
 is keyed along its parents, so one agent keeps a state per list it is in."
   (let (key)
     (while section
       (let ((type (oref section type))
             (value (oref section value)))
-        (push (cons type (if (memq type '(herdr-status-agent herdr-status-pane))
+        (push (cons type (if (memq type '(herdr-status-agent herdr-status-terminal))
                              (or (herdr--entry-target value)
-                                 (alist-get 'pane_id value))
+                                 (alist-get 'terminal_id value))
                            value))
               key))
       (setq section (oref section parent)))
@@ -2134,19 +2031,17 @@ requests they must not wait on another process.")
 (defvar herdr-status-sections-functions nil
   "Functions inserting sections at the top of the dashboard.
 Each is called inside the root section, before the recent agents, with
-the agent entries, the column widths, the tab index, and the workspace
-index the redraw computed, and inserts nothing when it has nothing to
-show.")
+the agent entries and the column widths the redraw computed, and
+inserts nothing when it has nothing to show.")
 
-(defcustom herdr-status-sections '(recent herds agents panes sessions)
+(defcustom herdr-status-sections '(recent herds agents terminals)
   "The sections the dashboard draws, in the order it draws them.
 A section left out is not drawn; `herdr-status-sections-functions' still
 inserts above all of them."
   :type '(repeat (choice (const :tag "Recently used agents" recent)
                          (const :tag "Herds" herds)
                          (const :tag "Agents" agents)
-                         (const :tag "Panes without an agent" panes)
-                         (const :tag "Sessions" sessions)))
+                         (const :tag "Terminals without an agent" terminals)))
   :group 'herdr-status)
 
 (defun herdr-status-redraw-inhibited-p ()
@@ -2214,8 +2109,8 @@ that section folds it away too."
 Inside a `herdr-prefetch-rounds' run the reads are answered from the
 round's answers, and a read the round lacks reads as unreachable."
   (herdr-with-request-cache
-    (setq herdr-status--session-records (herdr-status--collect-sessions)
-          herdr-status--entries (herdr-status--collect-entries)
+    (setq herdr-status--entries (herdr-status--collect-entries)
+          herdr-status--terminals (herdr-status--collect-terminals)
           herdr-status--details nil))
   (herdr-follow-labels herdr-status--entries)
   (herdr-status--stamp-revisions herdr-status--entries))
@@ -2243,36 +2138,20 @@ fails before inserting it, or partway through, would raise on each one."
         (herdr-status--draw-recording))
       (unless (or cached herdr--request-missed)
         (herdr--prune-session-targets herdr-status--entries)))
-    (setq herdr-status--panes
-          (herdr-status--orphan-panes herdr-status--session-records
-                                      herdr-status--entries))
-    (when herdr-status--project-root
-      (let ((predicate (herdr-status--project-predicate herdr-status--project-root)))
-        (setq herdr-status--entries
-              (seq-filter predicate herdr-status--entries)
-              herdr-status--panes
-              (seq-filter predicate herdr-status--panes)))
-      (let ((servers (mapcar #'herdr--entry-server
-                             (append herdr-status--entries herdr-status--panes))))
-        (setq herdr-status--session-records
-              (seq-filter (lambda (server)
-                            (member (alist-get 'key server) servers))
-                          herdr-status--session-records))))
+    (let ((scope (herdr-status--scope-predicate)))
+      (when scope
+        (setq herdr-status--entries (seq-filter scope herdr-status--entries)
+              herdr-status--terminals (seq-filter scope herdr-status--terminals))))
     (setq-local header-line-format
                 (concat " Herdr · "
-                        (if herdr-status--project-root
-                            (abbreviate-file-name herdr-status--project-root)
-                          "Global")))
-    (let* ((tabs (herdr-status--snapshot-index
-                  'tabs 'tab_id herdr-status--session-records))
-           (workspaces (herdr-status--snapshot-index
-                        'workspaces 'workspace_id herdr-status--session-records))
-           (_ (unless cached
-                (herdr-follow-workspace-labels herdr-status--entries workspaces)))
-           (widths (herdr-status--widths
-                    (append (herdr-status--agents herdr-status--entries)
-                            herdr-status--panes)
-                    workspaces)))
+                        (cond (herdr-status--workspace
+                               (format "Workspace %s" herdr-status--workspace))
+                              (herdr-status--project-root
+                               (abbreviate-file-name herdr-status--project-root))
+                              (t "Global"))))
+    (let ((widths (herdr-status--widths
+                   (append (herdr-status--agents herdr-status--entries)
+                           herdr-status--terminals))))
       (setq herdr-status--foreground (herdr-status--foreground-target))
       (erase-buffer)
       (magit-insert-section (herdr-status-root)
@@ -2281,16 +2160,15 @@ fails before inserting it, or partway through, would raise on each one."
          (lambda ()
            (run-hook-with-args 'herdr-status-sections-functions
                                (herdr-status--agents herdr-status--entries)
-                               widths tabs workspaces)))
+                               widths)))
         (dolist (section herdr-status-sections)
           (herdr-status--separated
            (lambda ()
              (pcase section
-               ('recent (herdr-status--insert-recent widths tabs workspaces))
-               ('herds (herdr-status--insert-herds widths tabs workspaces))
-               ('agents (herdr-status--insert-agents widths tabs workspaces))
-               ('panes (herdr-status--insert-panes widths workspaces))
-               ('sessions (herdr-status--insert-sessions)))))))
+               ('recent (herdr-status--insert-recent widths))
+               ('herds (herdr-status--insert-herds widths))
+               ('agents (herdr-status--insert-agents widths))
+               ('terminals (herdr-status--insert-terminals widths)))))))
       ;; Magit leaves the root's own text unowned, and a region starting
       ;; there would hand `magit-region-sections' no section.
       (magit-section--set-section-properties magit-root-section)
@@ -2338,8 +2216,9 @@ Closes them when none of them is closed already."
   (setq-local herdr-status-show-details (not herdr-status-show-details))
   (herdr-status-refresh))
 
-(defun herdr-status--show (&optional project-root)
-  "Show the dashboard scoped to PROJECT-ROOT, or globally when nil."
+(defun herdr-status--show (&optional project-root workspace)
+  "Show the dashboard scoped to PROJECT-ROOT or WORKSPACE, globally when nil.
+WORKSPACE is a workspace label."
   (let ((directory (or project-root default-directory))
         (buffer (get-buffer-create
                  (funcall herdr-status-buffer-name-function))))
@@ -2347,7 +2226,8 @@ Closes them when none of them is closed already."
       (unless (derived-mode-p 'herdr-status-mode)
         (herdr-status-mode))
       (setq default-directory (file-name-as-directory (expand-file-name directory))
-            herdr-status--project-root project-root)
+            herdr-status--project-root project-root
+            herdr-status--workspace workspace)
       (herdr-status-refresh))
     (let ((display-buffer-overriding-action herdr-status-display-action))
       (pop-to-buffer buffer))))
@@ -2362,7 +2242,7 @@ Use `herdr-project-status' to show only the current project's entries."
 ;;;###autoload
 (defun herdr-project-status ()
   "Show the herdr dashboard for the current project.
-Scope agents, recent agents, herds, and panes to the project returned by
+Scope agents, recent agents, herds, and terminals to the project returned by
 `herdr-project-root-function'.  Signal a user error outside a project."
   (interactive)
   (let ((root (herdr-status--project-root default-directory)))
@@ -2371,11 +2251,22 @@ Scope agents, recent agents, herds, and panes to the project returned by
     (herdr-status--show (file-name-as-directory (expand-file-name root)))))
 
 ;;;###autoload
+(defun herdr-workspace-status (&optional label)
+  "Show the herdr dashboard for the workspace labelled LABEL.
+LABEL defaults to the current editor workspace's.  The dashboard holds
+the terminals whose `ws' label names that workspace."
+  (interactive)
+  (let ((label (or label (herdr-current-workspace-label)
+                   (user-error "No current editor workspace"))))
+    (herdr-status--show nil label)))
+
+;;;###autoload
 (defun herdr-status-toggle-project ()
   "Switch between the global and project dashboards.
 Outside a dashboard, open the current project's dashboard."
   (interactive)
-  (if (and (derived-mode-p 'herdr-status-mode) herdr-status--project-root)
+  (if (and (derived-mode-p 'herdr-status-mode)
+           (or herdr-status--project-root herdr-status--workspace))
       (herdr-status)
     (herdr-project-status)))
 
@@ -2533,9 +2424,8 @@ other change waits for typing to settle."
 
 (add-hook 'herdr-agent-event-functions #'herdr-status--on-agent-event)
 (add-hook 'herdr-agent-ready-functions #'herdr-status--on-event)
-(add-hook 'herdr-agent-handoff-functions #'herdr-status--on-event)
+(add-hook 'herdr-agent-reconnect-functions #'herdr-status--on-event)
 (add-hook 'herdr-terminal-exit-functions #'herdr-status--on-event)
-(add-hook 'herdr-session-change-hook #'herdr-status-request-refresh)
 
 ;;;; Commands
 
@@ -2548,19 +2438,19 @@ other change waits for typing to settle."
         (user-error "No agent at point"))))
 
 (defun herdr-status-entry-at-point ()
-  "Return the agent or pane entry at point in the dashboard, or nil.
+  "Return the agent or terminal entry at point in the dashboard, or nil.
 Commands outside the dashboard use this to act on the row at point
 instead of prompting."
   (when-let* (((derived-mode-p 'herdr-status-mode))
               (section (magit-current-section))
               ((memq (oref section type)
-                     '(herdr-status-agent herdr-status-pane))))
+                     '(herdr-status-agent herdr-status-terminal))))
     (oref section value)))
 
 (defun herdr-status--attachable-at-point ()
-  "Return the agent or pane entry of the section at point."
+  "Return the agent or terminal entry of the section at point."
   (or (herdr-status-entry-at-point)
-      (user-error "No agent or pane at point")))
+      (user-error "No agent or terminal at point")))
 
 (defun herdr-status-target-at-point ()
   "Return the composite target of the dashboard agent at point, or nil.
@@ -2576,84 +2466,15 @@ of prompting."
   (or (herdr--entry-target (herdr-status--entry-at-point))
       (user-error "The agent at point has no terminal")))
 
-(defun herdr-status--session-at-point ()
-  "Return the session record of the section at point, or nil."
-  (when-let* ((section (magit-current-section))
-              ((eq (oref section type) 'herdr-status-session)))
-    (cl-find (oref section value) herdr-status--session-records
-             :key (lambda (server) (alist-get 'key server))
-             :test #'equal)))
-
-(defun herdr-status--session-record-at-point ()
-  "Return the session record at point, or signal that there is none."
-  (or (herdr-status--session-at-point)
-      (user-error "No herdr session at point")))
-
-(defun herdr-status-restart-server (&optional directory)
-  "Restart the herdr server at point, its panes running on.
-A session row names the server, as does the session an agent or pane
-row lives on; elsewhere `herdr-restart-server' picks it.  A session
-whose server answers nothing is started instead, and its agents
-attached again.  With a prefix argument, read DIRECTORY and restart
-cold through `herdr-session-cold-restart', ending every pane."
-  (interactive
-   (list (when current-prefix-arg
-           (read-directory-name "Run herdr server in: " "~/" nil t))))
-  (if directory
-      (let ((session (or (alist-get 'session (herdr-status--session-at-point))
-                         (alist-get 'session (herdr-status-entry-at-point))
-                         (herdr-read-session
-                          "Cold-restart herdr session" herdr-session
-                          (lambda (record) (alist-get 'running record))))))
-        (when (yes-or-no-p
-               (format "Stop herdr session %s and every pane in it? "
-                       (herdr--session-label session)))
-          (herdr-session-cold-restart session directory)
-          (herdr-attach-session session)))
-    (if-let* ((server (herdr-status--session-at-point)))
-        (let ((session (alist-get 'session server)))
-          (if (alist-get 'reachable server)
-              (herdr-restart-server session)
-            (herdr-session-start session)
-            (herdr-attach-session session)))
-      (if-let* ((entry (herdr-status-entry-at-point)))
-          (herdr-restart-server (alist-get 'session entry))
-        (call-interactively #'herdr-restart-server)))))
-
-(defun herdr-status-session-stop ()
-  "Stop the herdr session at point, after asking."
-  (interactive)
-  (funcall-interactively
-   #'herdr-session-stop
-   (alist-get 'session (herdr-status--session-record-at-point))))
-
-(defun herdr-status-session-delete ()
-  "Delete the stopped herdr session at point, after asking."
-  (interactive)
-  (funcall-interactively
-   #'herdr-session-delete
-   (alist-get 'session (herdr-status--session-record-at-point))))
-
-(defvar-keymap herdr-status-session-map
-  :doc "Keys a session row in the dashboard answers in place of the agent keys."
-  "n" #'herdr-session-start
-  "x" #'herdr-status-session-stop
-  "D" #'herdr-status-session-delete)
-
 (defun herdr-status-visit (&optional focus)
   "Show whatever the section at point stands for.
-An agent or pane is attached when nothing shows it yet; a session row
-attaches the whole of it through `herdr-attach-session'.
+An agent or terminal is attached when nothing shows it yet.
 
-FOCUS, the prefix argument, moves herdr itself to the agent's pane as
-well, so the terminal and Emacs end up on the same agent."
+FOCUS, the prefix argument, goes through `herdr-agent-switch' instead."
   (interactive "P")
-  (if-let* ((server (herdr-status--session-at-point)))
-      (prog1 (herdr-attach-session (alist-get 'session server))
-        (herdr-status-refresh))
-    (if focus
-        (herdr-agent-switch (herdr-status--target-at-point))
-      (herdr-visit (herdr-status--attachable-at-point)))))
+  (if focus
+      (herdr-agent-switch (herdr-status--target-at-point))
+    (herdr-visit (herdr-status--attachable-at-point))))
 
 (defun herdr-status-mouse-visit (event)
   "Show whatever the row clicked with EVENT stands for, as `RET' would."
@@ -2677,9 +2498,9 @@ The first click of a double-click on a row has visited it already."
 
 (defun herdr-status-switch-agents ()
   "Return the running agents a switch reads from.
-A dashboard offers the agents it shows, so its filters and project scope
-narrow the prompt to what is on screen; anywhere else offers every agent
-the servers in scope report."
+A dashboard offers the agents it shows, so its filters and scope narrow
+the prompt to what is on screen; anywhere else offers every agent the
+core reports."
   (herdr-status--agents (herdr-entries-in-scope)))
 
 (defcustom herdr-read-agent-name-width 0.4
@@ -2731,14 +2552,12 @@ there arrives colourless without this."
 It is called with a candidate and its entry and answers with the name to
 show, what goes before it and what goes after.  The state leads, the
 name is cut to the width the longest one is allowed, and the harness,
-branch, pane and working directory follow it in columns."
+branch, terminal and working directory follow it in columns."
   (let ((name (herdr-status--read-agent-width entries))
         (harness (herdr-status--width entries
                                       (lambda (entry) (alist-get 'agent entry)) 6))
         (branch (herdr-status--width entries #'herdr-status--branch 0))
-        (session (herdr-status--width entries #'herdr-status--session-name 6))
-        (pane (herdr-status--width entries #'herdr-status-column-pane 0))
-        (many (cdr (herdr-known-sessions))))
+        (terminal (herdr-status--width entries #'herdr-status-column-terminal 0)))
     (lambda (candidate entry)
       (let ((shown (truncate-string-to-width candidate name nil nil t)))
         (list
@@ -2752,17 +2571,13 @@ branch, pane and working directory follow it in columns."
            (string-join
             (delq nil
                   (list (herdr-status--harness-column entry harness)
-                        (when many
-                          (propertize (herdr-status--pad
-                                       (herdr-status--session-name entry) session)
-                                      'font-lock-face 'herdr-status-meta))
                         (when (> branch 0)
                           (propertize (herdr-status--pad
                                        (herdr-status--branch entry) branch)
                                       'font-lock-face 'herdr-status-meta))
-                        (when (> pane 0)
+                        (when (> terminal 0)
                           (propertize (herdr-status--pad
-                                       (herdr-status-column-pane entry) pane)
+                                       (herdr-status-column-terminal entry) terminal)
                                       'font-lock-face 'herdr-status-meta))
                         (when-let* ((place (herdr-status--agent-place entry)))
                           (propertize place 'font-lock-face 'herdr-status-path))))
@@ -2771,8 +2586,8 @@ branch, pane and working directory follow it in columns."
 ;;;###autoload
 (defun herdr-status-switch (entry &optional focus)
   "Show the running agent ENTRY, read with completion.
-FOCUS, the prefix argument, moves herdr itself to the agent's pane
-instead, the way it does for `herdr-status-visit'."
+FOCUS, the prefix argument, goes through `herdr-agent-switch' instead,
+the way it does for `herdr-status-visit'."
   (interactive (list (herdr-read-agent "Switch to agent: ")
                      current-prefix-arg))
   (if focus
@@ -2791,20 +2606,12 @@ does."
   (or (alist-get 'agent (herdr-status-entry-at-point))
       herdr-status-new-harness))
 
-(defun herdr-status-new-agent-session ()
-  "Return the herdr session a new agent from point opens on.
-A row at point names its own and a herd's section its herd's.  Away from
-both the session is read when the dashboard is global, or when more than
-one session is running; otherwise it is the dashboard's."
-  (if-let* ((entry (herdr-status-entry-at-point)))
-      (alist-get 'session entry)
-    (or (car (herdr-herd--section-value 'herdr-status-herd))
-        (if (or (null herdr-status--project-root)
-                (> (seq-count (lambda (record) (alist-get 'reachable record))
-                              herdr-status--session-records)
-                   1))
-            (herdr-read-session "Start in herdr session: " herdr-session)
-          herdr-session))))
+(defun herdr-status--new-workspace ()
+  "Return the workspace label a new terminal from point is started under.
+The row at point names its own; away from a row a workspace dashboard
+names its workspace, and elsewhere the directory decides."
+  (or (alist-get 'workspace_id (herdr-status-entry-at-point))
+      herdr-status--workspace))
 
 (defun herdr-status--new-agent-root ()
   "Return the directory a new agent from point works in.
@@ -2840,22 +2647,21 @@ DIRECTORY is the default, and any other directory may be typed."
                               (herdr-status--worktrees default))
                       nil nil nil nil (abbreviate-file-name default)))))
 
-(defun herdr-status-new-agent (&optional kind root args session resume)
-  "Open a herdr pane and start KIND in it, and return its session.
-The row at point says which directory to work in; away from a row the
-dashboard's own project scope answers.  SESSION is the herdr session to
-open the pane on, by default `herdr-status-new-agent-session'.  ROOT
-works elsewhere instead, and ARGS follow KIND's start arguments.  Inside
-a herd's section the agent joins that herd.  KIND defaults to the
-harness at point, then to `herdr-status-new-harness'.  RESUME non-nil
-reads one of KIND's sessions started in that directory or another
-worktree of its repository and resumes it there instead of starting
-afresh."
+(defun herdr-status-new-agent (&optional kind root args resume)
+  "Start KIND in a new herdr-core terminal, and return its agent session.
+The row at point says which directory to work in and which workspace
+the terminal is labelled with; away from a row the dashboard's own
+scope answers.  ROOT works elsewhere instead, and ARGS follow KIND's
+start arguments.  Inside a herd's section the agent joins that herd.
+KIND defaults to the harness at point, then to
+`herdr-status-new-harness'.  RESUME non-nil reads one of KIND's sessions
+started in that directory or another worktree of its repository and
+resumes it there instead of starting afresh."
   (interactive)
   (let* ((herd (herdr-herd--section-value 'herdr-status-herd))
          (kind (or kind (herdr-status--new-harness)))
          (root (or root (herdr-status--new-agent-root)))
-         (session (or session (herdr-status-new-agent-session)))
+         (workspace (herdr-status--new-workspace))
          (past (and resume
                     (herdr-agent-read-session-among
                      kind (cl-remove-duplicates
@@ -2863,32 +2669,32 @@ afresh."
                            :test #'herdr-agent--same-directory-p :from-end t))))
          (reference (car past))
          (root (or (cdr past) root))
-         (started (herdr-with-session session
-                    (if reference
-                        (herdr-agent-start-session
-                         kind nil :project-root root :wait nil
-                         :args (herdr-agent--native-args kind 'resume reference))
-                      (herdr-agent-start kind nil :project-root root :args args
-                                         :wait nil)))))
+         (started (if reference
+                      (herdr-agent-start-session
+                       kind nil :project-root root :workspace workspace :wait nil
+                       :args (herdr-agent--native-args kind 'resume reference))
+                    (herdr-agent-start kind nil :project-root root
+                                       :workspace workspace :args args :wait nil))))
     (when herd (herdr-herd-enlist started herd))
     (herdr-status-request-refresh)
     started))
 
 (defun herdr-status-resume (kind)
-  "Resume one of KIND's past sessions in a new herdr pane, read with completion.
+  "Resume one of KIND's past sessions in a new terminal, read with completion.
 The sessions offered are the ones started in the directory the row at
-point works in or in any worktree of its repository, and the pane opens
-in the session's own directory as `herdr-status-new-agent' opens one.
+point works in or in any worktree of its repository, and the terminal
+opens in the session's own directory as `herdr-status-new-agent' opens
+one.
 KIND is the harness at point, or read with a prefix argument."
   (interactive
    (list (if current-prefix-arg
              (completing-read "Harness: " (mapcar #'car herdr-agent-harnesses)
                               nil t nil nil (herdr-status--new-harness))
            (herdr-status--new-harness))))
-  (herdr-status-new-agent kind nil nil nil t))
+  (herdr-status-new-agent kind nil nil t))
 
 (defun herdr-status-new-agent-of-harness (kind root)
-  "Open a herdr pane and start the harness KIND in ROOT, both read.
+  "Start the harness KIND in a new terminal working in ROOT, both read.
 ROOT is offered among the worktrees of the directory at point."
   (interactive
    (list (completing-read "Harness: " (mapcar #'car herdr-agent-harnesses)
@@ -2896,41 +2702,44 @@ ROOT is offered among the worktrees of the directory at point."
          (herdr-status-read-worktree (herdr-status--new-agent-root))))
   (herdr-status-new-agent kind root))
 
-(defun herdr-status-new-pane (&optional root session)
-  "Open a herdr pane in ROOT running no agent, on the herdr SESSION.
-ROOT and SESSION default to those a new agent from point takes."
+(defun herdr-status-new-terminal (&optional root)
+  "Start the user's shell in a new herdr-core terminal working in ROOT.
+ROOT defaults to the directory a new agent from point works in, and the
+terminal is labelled with the workspace a new agent would be."
   (interactive)
   (let ((root (or root (herdr-status--new-agent-root))))
-    (herdr-with-session (or session (herdr-status-new-agent-session))
-      (herdr-open-tab :cwd root :workspace (herdr-workspace-label root)))
+    (herdr-api-terminal-run
+     :cwd root :no-parent t
+     :labels `((ws . ,(or (herdr-status--new-workspace)
+                          (herdr-workspace-label root)))))
     (herdr-status-request-refresh)))
 
-(defun herdr-status--in-panes-p ()
-  "Return non-nil when point is in the section of panes running no agent."
+(defun herdr-status--in-terminals-p ()
+  "Return non-nil when point is in the section of terminals running no agent."
   (let ((section (magit-current-section)))
-    (while (and section (not (eq (oref section type) 'herdr-status-panes)))
+    (while (and section (not (eq (oref section type) 'herdr-status-terminals)))
       (setq section (oref section parent)))
     section))
 
 (defun herdr-status-new ()
-  "Open a pane in the section of panes, and start an agent elsewhere.
-See `herdr-status-new-pane' and `herdr-status-new-agent'."
+  "Open a terminal in the section of terminals, and start an agent elsewhere.
+See `herdr-status-new-terminal' and `herdr-status-new-agent'."
   (interactive)
-  (call-interactively (if (herdr-status--in-panes-p)
-                          #'herdr-status-new-pane
+  (call-interactively (if (herdr-status--in-terminals-p)
+                          #'herdr-status-new-terminal
                         #'herdr-status-new-agent)))
 
 (defun herdr-status-new-choosing ()
   "As `herdr-status-new', reading the worktree, and the harness of an agent."
   (interactive)
-  (if (herdr-status--in-panes-p)
-      (herdr-status-new-pane
+  (if (herdr-status--in-terminals-p)
+      (herdr-status-new-terminal
        (herdr-status-read-worktree (herdr-status--new-agent-root)))
     (call-interactively #'herdr-status-new-agent-of-harness)))
 
 (defcustom herdr-status-rename-prefill t
   "Whether `herdr-status-rename' starts from what is renamed is called now.
-An agent's name is offered as its title, and a pane's label as it is.
+An agent's name is offered as its title, and a terminal's name as it is.
 An agent without a name is offered one either way."
   :type 'boolean
   :group 'herdr-status)
@@ -2939,7 +2748,7 @@ An agent without a name is offered one either way."
   "Rename what point stands for to NAME, or ENTRY when one is given.
 An agent has a name of its own, which herdr's agent API sets; one that
 has none is offered what `herdr-agent-name-function' gives it.  A plain
-pane has the label its row reads by instead, and that is what is set.
+terminal gets the `name' label its row reads by.
 `herdr-status-rename-prefill' says whether the current one is offered."
   (interactive
    (let ((entry (herdr-status--attachable-at-point)))
@@ -2949,15 +2758,14 @@ pane has the label its row reads by instead, and that is what is set.
                                 (and herdr-status-rename-prefill
                                      (herdr-agent-entry-title entry))
                               (herdr-agent-title (herdr-agent-offered-name entry))))
-             (read-string "Pane name: "
+             (read-string "Terminal name: "
                           (and herdr-status-rename-prefill
-                               (alist-get 'label entry))))
+                               (alist-get 'name entry))))
            entry)))
   (let ((entry (or entry (herdr-status--attachable-at-point))))
     (if (alist-get 'agent entry)
         (herdr-agent-rename (herdr--entry-target entry) name)
-      (herdr-with-session (alist-get 'session entry)
-        (herdr-api-pane-rename (alist-get 'pane_id entry) :label name))))
+      (herdr-api-terminal-label `((name . ,name)) (alist-get 'terminal_id entry))))
   (herdr-status-refresh))
 
 (defun herdr-status-rename-afresh (name &optional entry)
@@ -3000,14 +2808,14 @@ section hides counts for nothing."
       (list (herdr-status--entry-at-point))))
 
 (defun herdr-status--attachables-at-point ()
-  "Return the agent or pane entries of the region, or the one at point."
-  (or (herdr-status--region-values '(herdr-status-agent herdr-status-pane))
+  "Return the agent or terminal entries of the region, or the one at point."
+  (or (herdr-status--region-values '(herdr-status-agent herdr-status-terminal))
       (list (herdr-status--attachable-at-point))))
 
 (defun herdr-status--labels (entries)
   "Return the labels of ENTRIES joined for a question or a message."
   (mapconcat (lambda (entry)
-               (or (herdr--entry-label entry) (alist-get 'pane_id entry)))
+               (or (herdr--entry-label entry) (alist-get 'terminal_id entry)))
              entries ", "))
 
 (defun herdr-status--attachment (entry)
@@ -3016,21 +2824,21 @@ section hides counts for nothing."
     (ignore-error user-error
       (herdr-agent-resolve-session target))))
 
-(defun herdr-status-close-pane ()
-  "Close the pane at point, or those of the region, after confirmation.
-An agent in that pane goes with it; `herdr-status-stop' is the same
+(defun herdr-status-close-terminal ()
+  "Close the terminal at point, or those of the region, after confirmation.
+An agent in that terminal goes with it; `herdr-status-stop' is the same
 close said from the agent's side, and `herdr-status-detach' is the one
 that lets go without closing anything."
   (interactive)
   (let* ((entries (herdr-status--attachables-at-point))
          (labels (herdr-status--labels entries))
-         (noun (if (cdr entries) "panes" "pane")))
+         (noun (if (cdr entries) "terminals" "terminal")))
     (when (yes-or-no-p (format "Close %s %s? " noun labels))
       (dolist (entry entries)
-        (when-let* ((session (herdr-status--attachment entry)))
-          (herdr-agent-detach session))
-        (herdr-with-session (alist-get 'session entry)
-          (herdr-api-pane-close (alist-get 'pane_id entry))))
+        (if-let* ((session (herdr-status--attachment entry)))
+            (herdr-agent-detach session)
+          (herdr-status--let-go entry))
+        (herdr-agent-close-terminal (alist-get 'terminal_id entry)))
       (deactivate-mark)
       (herdr-status-refresh))))
 
@@ -3039,17 +2847,17 @@ that lets go without closing anything."
   (herdr-status--attachment (herdr-status--entry-at-point)))
 
 (defun herdr-status-stop ()
-  "Close the herdr pane of the agent at point, after confirmation.
+  "Close the herdr-core terminal of the agent at point, after confirmation.
 With an active region, close those of every agent it shows.  Emacs
-lets go of the terminal and its buffer first, so the pane and the buffer
-go together; `herdr-status-detach' is the one that leaves the pane
-running.  Where no agent but a pane is meant, the pane is closed as
-`herdr-status-close-pane' does."
+lets go of the terminal and its buffer first, so the two go together;
+`herdr-status-detach' is the one that leaves the terminal running.
+Where no agent but a plain terminal is meant, it is closed as
+`herdr-status-close-terminal' does."
   (interactive)
   (if (not (if (use-region-p)
                (herdr-status--region-values '(herdr-status-agent))
              (herdr-status-target-at-point)))
-      (herdr-status-close-pane)
+      (herdr-status-close-terminal)
     (herdr-status--stop-agents)))
 
 (defun herdr-status--stop-agents ()
@@ -3065,10 +2873,10 @@ running.  Where no agent but a pane is meant, the pane is closed as
       (herdr-status-refresh))))
 
 (defun herdr-status-restart ()
-  "Restart the agent at point in a fresh pane, resuming its conversation.
-Its pane closes, and its harness resumes the same session in a new pane,
-in the same directory, on the same herdr session and under the same
-name; an agent in a herd rejoins it there."
+  "Restart the agent at point in a fresh terminal, resuming its conversation.
+Its terminal closes, and its harness resumes the same session in a new
+terminal, in the same directory and workspace and under the same name;
+an agent in a herd rejoins it there."
   (interactive)
   (let* ((entry (herdr-status--entry-at-point))
          (label (herdr--entry-label entry))
@@ -3076,15 +2884,15 @@ name; an agent in a herd rejoins it there."
     (unless (herdr-status--resume-reference entry)
       (user-error "%s reports no session to resume" label))
     (when (yes-or-no-p (format "Restart %s? " label))
-      (let ((started (herdr-status--relaunch entry (alist-get 'session entry))))
+      (let ((started (herdr-status--relaunch entry)))
         (when herd (herdr-herd-enlist started herd)))
       (herdr-status-refresh))))
 
 (defun herdr-status-branch ()
   "Branch the conversation of the agent at point into a new agent.
 Its harness copies the conversation into a session of its own and
-resumes the copy in a new pane, in the same directory and on the same
-herdr session, while the agent at point runs on; a branch of an agent in
+resumes the copy in a new terminal, in the same directory and
+workspace, while the agent at point runs on; a branch of an agent in
 a herd joins that herd.  The branch goes by `herdr-agent-branch-title'
 until it is renamed.  Return the started agent session."
   (interactive)
@@ -3097,12 +2905,12 @@ until it is renamed.  Return the started agent session."
       (user-error "%s cannot branch a conversation" (or kind label)))
     (unless reference
       (user-error "%s reports no session to branch" label))
-    (let ((started (herdr-with-session (alist-get 'session entry)
-                     (herdr-agent-start-session
-                      kind (herdr-agent-name-slug (herdr-agent-branch-title label))
-                      :project-root (herdr-entry-directory entry)
-                      :args (herdr-agent--native-args kind 'branch reference)
-                      :wait nil))))
+    (let ((started (herdr-agent-start-session
+                    kind (herdr-agent-name-slug (herdr-agent-branch-title label))
+                    :project-root (herdr-entry-directory entry)
+                    :workspace (alist-get 'workspace_id entry)
+                    :args (herdr-agent--native-args kind 'branch reference)
+                    :wait nil)))
       (ignore-error herdr-error
         (herdr-agent-mark-branch started label))
       (when herd (herdr-herd-enlist started herd))
@@ -3113,62 +2921,31 @@ until it is renamed.  Return the started agent session."
   "Return the reference ENTRY's harness resumes its conversation by, or nil."
   (alist-get 'value (alist-get 'agent_session entry)))
 
-(defun herdr-status--relaunch (entry session)
-  "Close the agent ENTRY's pane and resume its conversation on SESSION.
-Emacs lets go of the agent first.  The new pane works in the same
-directory under the same name.  Returns the started agent session."
+(defun herdr-status--relaunch (entry)
+  "Close the agent ENTRY's terminal and resume its conversation in a new one.
+Emacs lets go of the agent first.  The new terminal works in the same
+directory and workspace under the same name.  Returns the started agent
+session."
   (let ((kind (alist-get 'agent entry)))
     (when-let* ((attached (herdr-status--attachment entry)))
       (herdr-agent-detach attached))
     (herdr-agent-stop (herdr--entry-target entry))
-    (herdr-with-session session
-      (herdr-agent-start-session
-       kind (alist-get 'name entry)
-       :project-root (herdr-entry-directory entry)
-       :args (herdr-agent--native-args kind 'resume
-                                       (herdr-status--resume-reference entry))
-       :wait nil))))
-
-(defun herdr-status-move (session)
-  "Move the agent at point, or those of the region, to herdr SESSION.
-herdr cannot carry a pane from one server to another, so each agent's
-pane closes and its harness resumes the same conversation on SESSION,
-in the same directory and under the same name.  Agents already on
-SESSION and those reporting no conversation to resume are left alone.
-A herd stays behind, since it belongs to the session it was formed on."
-  (interactive
-   (list (herdr-read-session "Move to herdr session"
-                             (alist-get 'session (herdr-status--entry-at-point)))))
-  (let* ((name (herdr-session-name session))
-         (entries (seq-remove (lambda (entry)
-                                (equal (herdr-session-name (alist-get 'session entry))
-                                       name))
-                              (herdr-status--agents-at-point)))
-         (movable (seq-filter #'herdr-status--resume-reference entries))
-         (stuck (seq-difference entries movable))
-         (labels (herdr-status--labels movable))
-         (target (or name "default")))
-    (unless movable
-      (user-error (if stuck
-                      "%s reports no session to resume"
-                    "Nothing to move to %s")
-                  (if stuck (herdr-status--labels stuck) target)))
-    (when (yes-or-no-p (format "Move %s to %s? " labels target))
-      (dolist (entry movable)
-        (herdr-status--relaunch entry session))
-      (deactivate-mark)
-      (herdr-status-refresh)
-      (when stuck
-        (message "%s reports no session to resume" (herdr-status--labels stuck))))))
+    (herdr-agent-start-session
+     kind (alist-get 'name entry)
+     :project-root (herdr-entry-directory entry)
+     :workspace (alist-get 'workspace_id entry)
+     :args (herdr-agent--native-args kind 'resume
+                                     (herdr-status--resume-reference entry))
+     :wait nil)))
 
 (defun herdr-status--let-go (entry)
-  "Let go of the agent or pane ENTRY, returning non-nil when Emacs held it."
+  "Let go of the agent or terminal ENTRY, returning non-nil when Emacs held it."
   (when-let* ((target (herdr--entry-target entry)))
     (herdr-agent-let-go target)))
 
 (defun herdr-status-detach ()
-  "Let go of the agent or pane at point, or those of the region.
-Emacs releases the terminal and its buffer; the pane carries on, and
+  "Let go of the agent or terminal at point, or those of the region.
+Emacs releases the terminal and its buffer; the terminal carries on, and
 attaching again picks it back up.  A buffer showing the terminal goes
 as well when no Emacs session holds it."
   (interactive)
@@ -3319,17 +3096,6 @@ the ones before it leave tied."
   (format "details (%s)" (if herdr-status-show-details "on" "off")))
 
 ;;;###autoload
-(transient-define-prefix herdr-session-dispatch ()
-  "Start, attach, stop and delete herdr sessions."
-  ["herdr sessions"
-   ("n" "start" herdr-session-start)
-   ("a" "attach" herdr-session-attach)
-   ("A" "attach session + all agents" herdr-session-attach-all)
-   ("x" "stop" herdr-session-stop)
-   ("Z" "restart, panes run on" herdr-session-restart)
-   ("D" "delete" herdr-session-delete)])
-
-;;;###autoload
 (transient-define-prefix herdr-status-dispatch ()
   "Show the herdr dashboard's own keys.
 Every suffix here is bound directly in `herdr-status-mode-map' as well."
@@ -3341,23 +3107,23 @@ Every suffix here is bound directly in `herdr-status-mode-map' as well."
     ("o" "other window" herdr-status-visit-other-window)]
    ["Agent"
     ("n" herdr-status-new
-     :description (lambda () (if (herdr-status--in-panes-p)
-                                 "new pane"
+     :description (lambda () (if (herdr-status--in-terminals-p)
+                                 "new terminal"
                                (format "new %s" (herdr-status--new-harness)))))
     ("N" "new, choosing where" herdr-status-new-choosing)
     ("r" "resume a past session" herdr-status-resume)
     ("R" "rename" herdr-status-rename)
     ("M-R" "rename afresh" herdr-status-rename-afresh)
-    ("d" "detach, pane runs on" herdr-status-detach)
-    ("x" "stop, pane closes" herdr-status-stop)
-    ("X" "restart, resuming in a fresh pane" herdr-status-restart)
-    ("B" "branch into a new agent" herdr-status-branch)
-    ("M" "move to session" herdr-status-move)]
+    ("d" "detach, terminal runs on" herdr-status-detach)
+    ("x" "stop, terminal closes" herdr-status-stop)
+    ("X" "restart, resuming in a fresh terminal" herdr-status-restart)
+    ("B" "branch into a new agent" herdr-status-branch)]
    ["List"
     ("f" "filter" herdr-status-filter)
     ("O" "sort" herdr-status-sort)
     ("p" herdr-status-toggle-project
-     :description (lambda () (if herdr-status--project-root
+     :description (lambda () (if (or herdr-status--project-root
+                                     herdr-status--workspace)
                                  "global view"
                                "project view")))
     ("e" "open or close rows" herdr-status-toggle-expanded)
@@ -3371,9 +3137,7 @@ Every suffix here is bound directly in `herdr-status-mode-map' as well."
    ["Herd"
     ("h" "herds" herdr-herd-dispatch)]
    ["Server"
-    ("S" "sessions" herdr-session-dispatch)
-    ("M-S" "start server" herdr-session-start)
-    ("Z" "restart at point, panes run on" herdr-status-restart-server)
+    ("Z" "restart, terminals run on" herdr-restart-server)
     ("M-Z" "update herdr" herdr-update)]
    ]
   [:class transient-row
