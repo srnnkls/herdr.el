@@ -174,7 +174,9 @@ with `herdr-agent-register-harness`:
               (resume "--resume" :reference)))
 ```
 
-`:reference` stands for the session reference `resume` reads.
+`:reference` stands for the session reference `resume` reads. `:stash`, where a harness has one,
+is the raw key that sets its prompt's draft aside until the next message is submitted; `claude`
+has `"\C-s"`.
 
 ### Stopping and detaching
 
@@ -284,11 +286,14 @@ its prompt, and nil leaves it alone. A terminal Emacs has no buffer for is attac
 ### Keeping a half-written prompt
 
 A prompt sent through herdr is appended to whatever the agent's input line already holds. When
-Emacs has the agent's terminal attached and its input line holds a draft, herdr.el clears the
-line, sends the message, and types the draft back afterwards. `herdr-agent-preserve-draft` turns
-this off. `herdr-agent-prompt-marker` and `herdr-agent-prompt-rule` describe where a harness's
-input line starts and ends on screen, and `herdr-agent-prompt-clear` and
-`herdr-agent-prompt-submit` are the keys that clear and submit it.
+the agent's harness has a stash key, herdr.el presses it, pastes the message and submits it in one
+write, and the harness puts the draft back by itself; an agent that is blocked on a dialog is
+refused instead, since typing would answer the dialog. For a harness without one, when Emacs has
+the agent's terminal attached and its input line holds a draft, herdr.el clears the line, sends
+the message, and types the draft back afterwards. `herdr-agent-preserve-draft` turns both off.
+`herdr-agent-prompt-marker` and `herdr-agent-prompt-rule` describe where a harness's input line
+starts and ends on screen, and `herdr-agent-prompt-clear` and `herdr-agent-prompt-submit` are the
+keys that clear and submit it.
 
 ### Sending context without a message
 
@@ -715,8 +720,9 @@ from `hc schema`, for anything the commands do not cover.
   that preceded it.
 - Boxes appear instead of glyphs in the dashboard: set `herdr-status-nerd-font` back to nil, or
   install a Nerd Font.
-- A message arrived glued to text already in the agent's prompt: Emacs only preserves a draft for
-  a terminal it has attached. Attach the agent, or clear its prompt first.
+- A message arrived glued to text already in the agent's prompt: for a harness without a stash
+  key, Emacs only preserves a draft for a terminal it has attached. Attach the agent, or clear its
+  prompt first.
 - An agent is missing from the project or workspace view: its working directory belongs to another
   project, or its `ws` label names another workspace. Switch to the global view with `p`.
 

@@ -262,7 +262,7 @@ defaults to `~/.local/state`.
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `herdr-toggle-agent-display-action` | `display-buffer` action or nil | nil | where `herdr-toggle-agent` shows a terminal; nil leaves it to `display-buffer-alist` |
-| `herdr-agent-preserve-draft` | boolean | t | keep a draft in an attached agent's prompt across a message |
+| `herdr-agent-preserve-draft` | boolean | t | keep a draft in an agent's prompt across a message: by the harness's `:stash` key, else in an attached terminal |
 | `herdr-agent-prompt-marker` | regexp | a line opening with `❯`, `›`, `▌` or `>` | the start of an agent's input line on screen |
 | `herdr-agent-prompt-rule` | regexp | a rule of eight or more dashes | what closes an agent's input box |
 | `herdr-agent-prompt-clear` | string | `"\C-u"` | sent to clear an agent's input line |

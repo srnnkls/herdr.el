@@ -30,7 +30,8 @@
      :arguments ((start) (continue "--continue")
                  (resume "--resume" :reference)
                  (branch "--resume" :reference "--fork-session"))
-     :sessions herdr-agent-claude-sessions)
+     :sessions herdr-agent-claude-sessions
+     :stash "\C-s")
     ("codex" :label "Codex"
      :arguments ((start) (continue "resume" "--last")
                  (resume "resume" :reference)
@@ -49,7 +50,10 @@
 how it branches a copy of a session under a new one, where it can;
 `:sessions', where given, is a function of a directory returning the
 sessions started there, newest first, as lists of the reference `resume'
-takes, a title or nil, and the time the session was last written.")
+takes, a title or nil, and the time the session was last written.
+`:stash', where given, is the raw bytes of the key that sets aside the
+draft in the harness's prompt, which the harness puts back once the next
+message is submitted.")
 
 (defun herdr-agent-register-harness (kind &rest properties)
   "Register KIND with descriptor PROPERTIES.
@@ -1511,9 +1515,11 @@ It goes by `herdr-agent-branch-title' and answers PARENT to
 (defcustom herdr-agent-preserve-draft t
   "Whether a draft in an agent's prompt survives a message sent to it.
 A message goes out through herdr-core, which holds it while a person
-types but then pastes it after whatever the prompt holds.  A terminal
-this Emacs holds and shows can be driven directly instead: what is in
-the prompt is read, cleared, and put back after the message, so a
+types but then pastes it after whatever the prompt holds.  A harness
+with a `:stash' key in `herdr-agent-harnesses' is sent that key before
+the message and puts the draft back itself.  A terminal of another
+harness this Emacs holds and shows can be driven directly instead: what
+is in the prompt is read, cleared, and put back after the message, so a
 half-written line is not sent along with it.  Every other session takes
 the message through herdr-core."
   :type 'boolean
@@ -1645,18 +1651,50 @@ SESSION is an agent session started without waiting."
                                (herdr-agent-session-terminal session))
                          text))))
 
+(defun herdr-agent--stash (agent)
+  "Return the `:stash' key of AGENT's harness, or nil."
+  (cl-some (lambda (kind) (plist-get (herdr-agent--harness kind t) :stash))
+           (delq nil (list (alist-get 'agent agent)
+                           (alist-get 'agent (alist-get 'agent_session agent))))))
+
+(defun herdr-agent--prompt-stashed (terminal text)
+  "Send TEXT to TERMINAL after its harness's stash key, or answer nil.
+The harness sets the draft in its prompt aside and puts it back once
+TEXT is submitted.  The stash, TEXT and its submission are one write, so
+herdr-core takes them as a viewer's typing and does not hold them for
+the draft.  A blocked agent is refused: typing would answer its dialog.
+The value is what `terminal.send' answers, with `started' unknown."
+  (let ((agent (herdr-agent-get terminal)))
+    (when-let* ((stash (herdr-agent--stash agent)))
+      (when (equal (alist-get 'agent_status agent) "blocked")
+        (signal 'herdr-error
+                (list (format "%s is blocked: typing would answer its dialog"
+                              terminal))))
+      (herdr-input-write
+       terminal
+       (lambda (paint)
+         (concat stash (herdr-input-paste-bytes text paint)
+                 herdr-agent-prompt-submit)))
+      (let ((state (herdr-api-terminal-get terminal)))
+        `((started)
+          (status . ,(alist-get 'status state))
+          (turn . ,(alist-get 'turn state)))))))
+
 (defun herdr-agent-prompt (target text)
   "Send TEXT to TARGET through herdr's agent API.
-A draft standing in the prompt of a terminal this Emacs holds is kept
-across the message when `herdr-agent-preserve-draft' allows it."
+When `herdr-agent-preserve-draft' allows it, a draft standing in the
+prompt is kept across the message: by the harness's own `:stash' key
+where it has one, else in a terminal this Emacs holds."
   (pcase-let ((`(,server-key . ,terminal) (herdr-agent--public-target target)))
     (prog1
-        (or (and herdr-agent-preserve-draft
-                 (herdr-agent--prompt-locally (cons server-key terminal) text))
-            (herdr-agent--with-server server-key
-              (herdr-agent--call-with-request-target
-               server-key terminal
-               (lambda (request-target)
+        (herdr-agent--with-server server-key
+          (herdr-agent--call-with-request-target
+           server-key terminal
+           (lambda (request-target)
+             (or (and herdr-agent-preserve-draft
+                      (or (herdr-agent--prompt-stashed request-target text)
+                          (herdr-agent--prompt-locally
+                           (cons server-key terminal) text)))
                  (herdr-api-terminal-send request-target text)))))
       (herdr--record-session-target (cons server-key terminal)))))
 
