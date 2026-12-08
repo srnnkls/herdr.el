@@ -33,57 +33,9 @@
 
 (defcustom herdr-socket-path nil
   "Path to the herdr-core JSON API socket.
-When nil the path is $HC_SOCKET, else derived from `herdr-session'
-and the herdr-core state directory."
-  :type '(choice (const :tag "Derive from session" nil) file))
-
-(defcustom herdr-session 'shared
-  "Which herdr server Emacs talks to.
-`shared' uses the default session - the one a bare `herdr' attaches to -
-so Emacs sessions sit next to the terminal ones in the herdr UI.
-`emacs' keeps Emacs on a session of its own, named by
-`herdr-emacs-session-name', leaving the shared session to hand-run
-agents.  A string names a session directly."
-  :type '(choice (const :tag "Shared default session" shared)
-                 (const :tag "Session of its own" emacs)
-                 (string :tag "Named session")))
-
-(defcustom herdr-emacs-session-name "emacs"
-  "Name of the session `herdr-session' set to `emacs' uses."
-  :type 'string)
-
-(defcustom herdr-project-sessions nil
-  "Projects assigned to a herdr session, as (PROJECT-ROOT . SESSION).
-This is the explicit half of session routing; `herdr-assign-project'
-and `herdr-assign-project-session' maintain it.  SESSION takes the
-values `herdr-session' does.
-
-  (setq herdr-project-sessions
-        \\='((\"~/work/backend\" . \"work\")
-          (\"~/src/herdr.el\" . \"private\")))"
-  :type '(alist :key-type directory
-                :value-type (choice (const shared) (const emacs) string)))
-
-(defcustom herdr-session-alist nil
-  "Rules deriving a herdr session for projects nothing was assigned to.
-Each entry is (MATCHER . SESSION).  MATCHER is a directory whose tree
-the rule covers, or a function called with a directory that returns
-non-nil when the rule applies.  The first matching rule wins;
-`herdr-session' is the answer when none do.
-
-  (setq herdr-session-alist
-        \\='((\"~/work\" . \"work\")
-          (\"~/src\"  . \"private\")))"
-  :type '(alist :key-type (choice directory function)
-                :value-type (choice (const shared) (const emacs) string)))
-
-(defcustom herdr-state-file (locate-user-emacs-file "herdr/project-sessions.eld")
-  "File the assignments made with `herdr-assign-project' persist in.
-Point this at your setup's durable state directory - Doom's
-`doom-state-dir', say - since `locate-user-emacs-file' lands in the
-cache directory there.  Assignments written in configuration through
-`herdr-project-sessions' need no file and win over the stored ones."
-  :type 'file)
+When nil the path is $HC_SOCKET, else the default core's socket in
+the herdr-core state directory."
+  :type '(choice (const :tag "Default core" nil) file))
 
 (defcustom herdr-project-root-function #'herdr-project-root
   "Function returning the project root a directory belongs to, or nil.
@@ -101,7 +53,7 @@ The default asks projectile, then project.el."
 (defcustom herdr-request-timeout 5.0
   "Seconds to wait for a response from the herdr API socket.
 Bind this around calls that wait on the server, such as
-`herdr-api-agent-wait' or `herdr-api-pane-wait-for-output'."
+`herdr-api-terminal-wait'."
   :type 'number)
 
 (defcustom herdr-discovery-rounds 4
@@ -114,15 +66,6 @@ so a server needs one for every step of discovery its readers take."
 (define-error 'herdr-api-error "herdr API error" 'herdr-error)
 
 (defvar herdr--request-counter 0)
-
-(defun herdr-session-name (&optional session)
-  "Return the name of SESSION, or nil when it is the default one.
-SESSION defaults to `herdr-session' and takes the same values."
-  (pcase (or session herdr-session)
-    ((or 'nil 'shared) nil)
-    ('emacs herdr-emacs-session-name)
-    ((and (pred stringp) name) name)
-    (other (signal 'herdr-error (list (format "invalid herdr session: %S" other))))))
 
 (defun herdr-project-root (&optional directory)
   "Return the root of the project holding DIRECTORY, or nil.
@@ -170,132 +113,16 @@ disk right now, and by identity when both are."
         (when-let* ((identity (herdr--directory-identity a)))
           (equal identity (herdr--directory-identity b))))))
 
-(defvar herdr--stored-assignments nil
-  "Cons of the state file last read and the assignments it held.")
-
-(defun herdr--read-state-file ()
-  "Return the assignments in `herdr-state-file', or nil when it has none."
-  (when (and herdr-state-file (file-readable-p herdr-state-file))
-    (with-temp-buffer
-      (insert-file-contents herdr-state-file)
-      (condition-case nil
-          (let ((stored (read (current-buffer))))
-            (and (listp stored) stored))
-        (error nil)))))
-
-(defun herdr-stored-assignments ()
-  "Return the assignments saved in `herdr-state-file'.
-The file is read again whenever `herdr-state-file' names another one."
-  (unless (equal (car herdr--stored-assignments) herdr-state-file)
-    (setq herdr--stored-assignments (cons herdr-state-file (herdr--read-state-file))))
-  (cdr herdr--stored-assignments))
-
-(defun herdr-save-assignments ()
-  "Write the stored assignments to `herdr-state-file'."
-  (when herdr-state-file
-    (make-directory (file-name-directory herdr-state-file) t)
-    (with-temp-file herdr-state-file
-      (let ((print-length nil) (print-level nil))
-        (prin1 (herdr-stored-assignments) (current-buffer))
-        (insert "\n")))
-    herdr-state-file))
-
-(defun herdr-project-assignments ()
-  "Return every project assignment, configured ones before stored ones."
-  (append herdr-project-sessions (herdr-stored-assignments)))
-
-(defun herdr-project-session (&optional directory)
-  "Return the session DIRECTORY's project was assigned to, or nil.
-An assignment matches its project root, and otherwise the deepest
-assigned root the directory sits under, so a root that projectile and
-project.el disagree about still resolves."
-  (when-let* ((assignments (herdr-project-assignments)))
-    (let* ((directory (expand-file-name (or directory default-directory)))
-           (root (funcall herdr-project-root-function directory))
-           (covering (cl-sort (cl-remove-if-not
-                               (lambda (assignment)
-                                 (herdr--directory-covers-p (car assignment) directory))
-                               (copy-sequence assignments))
-                              #'> :key (lambda (assignment) (length (car assignment))))))
-      (or (when root
-            (cdr (cl-find-if (lambda (assignment)
-                               (herdr--same-directory-p (car assignment) root))
-                             assignments)))
-          (cdar covering)))))
-
-(defun herdr--directory-covers-p (parent directory)
-  "Return non-nil when DIRECTORY is PARENT or below it.
-Compares by name, so a rule covers directories that are not checked
-out yet."
-  (string-prefix-p (file-name-as-directory (expand-file-name parent))
-                   (file-name-as-directory (expand-file-name directory))))
-
-(defun herdr--derived-session (directory)
-  "Return the session `herdr-session-alist' derives for DIRECTORY, or nil."
-  (cdr (cl-find-if
-        (lambda (rule)
-          (let ((matcher (car rule)))
-            (if (functionp matcher)
-                (funcall matcher directory)
-              (herdr--directory-covers-p matcher directory))))
-        herdr-session-alist)))
-
-(defun herdr-session-for (&optional directory)
-  "Return the herdr session DIRECTORY belongs to.
-An assignment in `herdr-project-sessions' wins, then a rule in
-`herdr-session-alist', then `herdr-session'."
-  (let ((directory (expand-file-name (or directory default-directory))))
-    (or (herdr-project-session directory)
-        (herdr--derived-session directory)
-        herdr-session)))
-
-(defun herdr-assign-project (root session &optional no-save)
-  "Assign the project at ROOT to herdr SESSION.
-A nil SESSION drops the assignment.  The store is written to
-`herdr-state-file' unless NO-SAVE is non-nil.  Returns SESSION."
-  (let* ((root (file-name-as-directory (expand-file-name root)))
-         (assignments (cl-remove-if (lambda (assignment)
-                                      (herdr--same-directory-p (car assignment) root))
-                                    (herdr-stored-assignments))))
-    (when session (push (cons root session) assignments))
-    (setq herdr--stored-assignments (cons herdr-state-file assignments))
-    (unless no-save (herdr-save-assignments))
-    session))
-
-(defmacro herdr-with-session (session &rest body)
-  "Run BODY talking to SESSION.
-A nil SESSION leaves the current choice alone, so callers can pass
-whatever an entry carries."
-  (declare (indent 1) (debug (form body)))
-  (let ((value (make-symbol "session"))
-        (current (make-symbol "current-session")))
-    `(let* ((,value ,session)
-            (,current herdr-session)
-            (herdr-session (or ,value ,current))
-            (herdr-socket-path (if (and ,value (not (equal ,value ,current)))
-                                   nil
-                                 herdr-socket-path)))
-       ,@body)))
-
-(defun herdr-known-sessions ()
-  "Return every session Emacs may talk to, `herdr-session' first."
-  (delete-dups (append (list herdr-session)
-                       (mapcar #'cdr (herdr-project-assignments))
-                       (mapcar #'cdr herdr-session-alist))))
-
 (defun herdr-socket-file ()
   "Return the path of the herdr-core JSON API socket."
   (or herdr-socket-path
       (let ((hc-socket (getenv "HC_SOCKET")))
         (and hc-socket (not (string-empty-p hc-socket)) hc-socket))
-      (let ((session (or (herdr-session-name) "default")))
-        (expand-file-name
-         (concat session ".sock")
-         (expand-file-name
-          session
-          (expand-file-name "herdr-core"
-                            (or (getenv "XDG_STATE_HOME")
-                                (expand-file-name "~/.local/state"))))))))
+      (expand-file-name
+       "default/default.sock"
+       (expand-file-name "herdr-core"
+                         (or (getenv "XDG_STATE_HOME")
+                             (expand-file-name "~/.local/state"))))))
 
 (defvar herdr--server-keys (make-hash-table :test #'equal)
   "Canonical server keys of the sockets that existed when last resolved.")
@@ -320,15 +147,6 @@ for as long as it goes on existing."
       (if (file-exists-p socket)
           (file-truename socket)
         (expand-file-name basename (file-truename parent))))))
-
-(defun herdr-session-server-key (session)
-  "Return the canonical identity of the server SESSION is served by.
-A session designator and an explicit `herdr-socket-path' both name a
-server, and the designator is the one that answers here, so a caller
-holding a session never reads the socket another scope left behind."
-  (let ((herdr-session session)
-        (herdr-socket-path nil))
-    (herdr-server-key)))
 
 (defun herdr-process-environment ()
   "Return `process-environment' pointing hc at the core Emacs talks to."
@@ -664,22 +482,19 @@ followed instead of sent again.  Return this call's handle."
 
 (defun herdr--round-sendable-p (rounds server)
   "Return non-nil when ROUNDS can still send SERVER a batch.
-The running-session list, SERVER `sessions', is fetched outside the
-per-server budget; the git roots, SERVER `roots', have a budget of
-their own."
+The git roots, SERVER `roots', have a budget of their own."
   (and (not (eq (herdr--rounds-state rounds) 'done))
-       (or (eq server 'sessions)
-           (< (gethash server (herdr--rounds-batches rounds) 0)
-              herdr-discovery-rounds))))
+       (< (gethash server (herdr--rounds-batches rounds) 0)
+          herdr-discovery-rounds)))
 
 (defun herdr--round-lookup (key server fetch)
   "Answer the lookup KEY in the run in progress, recording it when missing.
-SERVER is the server KEY is asked of, `sessions' for the running-
-session list, or `roots' for a git root.  FETCH is called with a
-callback and an errback to fetch the answer.  A lookup that failed
-signals its error again.  A missing one that is out, or can still be
-sent, is answered from the previous call when that holds an answer;
-otherwise it signals `herdr-error' as an unreachable herdr does."
+SERVER is the server KEY is asked of, or `roots' for a git root.
+FETCH is called with a callback and an errback to fetch the answer.  A
+lookup that failed signals its error again.  A missing one that is out,
+or can still be sent, is answered from the previous call when that
+holds an answer; otherwise it signals `herdr-error' as an unreachable
+herdr does."
   (let* ((rounds herdr--request-recording)
          (answer (gethash key (herdr--rounds-answers rounds) 'herdr--none)))
     (pcase answer
@@ -773,20 +588,16 @@ A run asked for while one is in progress follows it."
         (herdr--rounds-previous rounds) nil))
 
 (defun herdr--round-send (rounds)
-  "Fetch the lookups ROUNDS' last run lacked, one batch per idle server.
-The running-session list goes out first, and every server waits for it."
-  (let* ((misses (reverse (herdr--rounds-misses rounds)))
-         (sessions (cl-remove-if-not (lambda (miss) (eq (nth 1 miss) 'sessions)) misses)))
-    (if (or sessions (< 0 (gethash 'sessions (herdr--rounds-outstanding rounds) 0)))
-        (herdr--round-send-batch rounds 'sessions sessions)
-      (dolist (server (delete-dups (mapcar #'cadr misses)))
-        (when (and (zerop (gethash server (herdr--rounds-outstanding rounds) 0))
-                   (herdr--round-sendable-p rounds server))
-          (puthash server (1+ (gethash server (herdr--rounds-batches rounds) 0))
-                   (herdr--rounds-batches rounds))
-          (herdr--round-send-batch
-           rounds server
-           (cl-remove-if-not (lambda (miss) (equal (nth 1 miss) server)) misses)))))))
+  "Fetch the lookups ROUNDS' last run lacked, one batch per idle server."
+  (let ((misses (reverse (herdr--rounds-misses rounds))))
+    (dolist (server (delete-dups (mapcar #'cadr misses)))
+      (when (and (zerop (gethash server (herdr--rounds-outstanding rounds) 0))
+                 (herdr--round-sendable-p rounds server))
+        (puthash server (1+ (gethash server (herdr--rounds-batches rounds) 0))
+                 (herdr--rounds-batches rounds))
+        (herdr--round-send-batch
+         rounds server
+         (cl-remove-if-not (lambda (miss) (equal (nth 1 miss) server)) misses))))))
 
 (defun herdr--round-send-batch (rounds server misses)
   "Fetch MISSES for ROUNDS as SERVER's batch.
@@ -854,10 +665,10 @@ is signaled again once they are done."
 (defun herdr-start-server (&optional directory)
   "Start a herdr-core server and wait for it to answer.
 Returns non-nil once it does.  The server is detached from Emacs, so
-it outlives this session the way a herdr server started from a shell
+it outlives this Emacs the way a herdr-core server started from a shell
 does.  It runs in DIRECTORY, the home directory by default, with the
 global environment, so no buffer-local project environment reaches its
-panes."
+terminals."
   (unless (executable-find herdr-executable)
     (signal 'herdr-error
             (list (format "herdr executable not found: %s" herdr-executable))))
