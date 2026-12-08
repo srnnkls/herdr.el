@@ -887,27 +887,86 @@ detached, unless `herdr-auto-start-server' is nil, and this waits up to
       (signal 'herdr-error
               (list (format "no herdr server answering on %s" (herdr-socket-file))))))
 
-(defun herdr-subscribe (types callback &optional closed)
-  "Subscribe to herdr event TYPES and call CALLBACK for each event.
-TYPES is a list of event type strings such as \"pane.agent_detected\".
-CALLBACK receives the event alist.  CLOSED, when given, is called with
-no arguments once the server ends the subscription.  Returns the
-subscription process; `delete-process' on it unsubscribes without
-calling CLOSED."
+(defun herdr--record-set (record fields)
+  "Return RECORD with each of FIELDS, an alist, set to its value."
+  (let ((record (copy-alist record)))
+    (pcase-dolist (`(,key . ,value) fields)
+      (setf (alist-get key record) value))
+    record))
+
+(defun herdr--apply-event (record type data)
+  "Return terminal RECORD after the event of TYPE carrying DATA.
+RECORD is nil for a terminal not seen before; the result is nil when
+the event leaves nothing to show for it."
+  (pcase type
+    ((or "created" "restarted") data)
+    ("labels" (or (alist-get 'record data)
+                  (and record (herdr--record-set
+                               record `((labels . ,(alist-get 'labels data)))))))
+    ("removed" record)
+    (_ (when record
+         (herdr--record-set
+          record
+          (pcase type
+            ("lost" `(,@data (pid) (foreground)))
+            ("finished" `(,@data (state . "finished") (foreground)))
+            ("turn" `((turn . ,(alist-get 'turn data))))
+            ("foreground" `((foreground . ,data)))
+            (_ data)))))))
+
+(defun herdr-subscribe (callback &optional closed filter)
+  "Follow herdr-core's terminal events and call CALLBACK for each.
+CALLBACK receives the event type, the terminal record after the event
+and the event's data.  The snapshot the subscription starts from, and
+any snapshot replacing it after the stream fell behind, arrive as type
+\"snapshot\" for each terminal; a terminal such a replacement no longer
+has arrives as \"removed\".  A \"removed\" event passes the last record
+the terminal had.  FILTER is an alist of `events.subscribe' params:
+`terminal', `children_of', `labels' or `docs'.  CLOSED, when given, is
+called with no arguments once the server ends the subscription.
+Returns the subscription process; `delete-process' on it unsubscribes
+without calling CLOSED."
   (let ((proc (herdr--connect))
         (pending "")
-        (subscriptions (vconcat (mapcar (lambda (type) `((type . ,type))) types))))
-    (set-process-filter
-     proc
-     (lambda (_proc chunk)
-       (setq pending (concat pending chunk))
-       (while (string-match "\n" pending)
-         (let ((line (substring pending 0 (match-beginning 0))))
-           (setq pending (substring pending (match-end 0)))
-           (unless (string-empty-p line)
-             (when-let* ((message (ignore-errors (herdr--decode line)))
-                         ((alist-get 'event message)))
-               (funcall callback (alist-get 'data message))))))))
+        (records (make-hash-table :test #'equal))
+        (seq -1))
+    (cl-flet ((take-snapshot (snapshot)
+                (let ((previous records))
+                  (setq records (make-hash-table :test #'equal)
+                        seq (or (alist-get 'seq snapshot) seq))
+                  (dolist (record (alist-get 'terminals snapshot))
+                    (let ((address (alist-get 'address record)))
+                      (remhash address previous)
+                      (puthash address record records)
+                      (funcall callback "snapshot" record nil)))
+                  (maphash (lambda (_address record)
+                             (funcall callback "removed" record nil))
+                           previous)))
+              (take-event (event)
+                (let* ((type (alist-get 'type event))
+                       (address (alist-get 'terminal event))
+                       (data (alist-get 'data event))
+                       (record (herdr--apply-event (gethash address records) type data)))
+                  (when (and address record (> (or (alist-get 'seq event) (1+ seq)) seq))
+                    (setq seq (or (alist-get 'seq event) seq))
+                    (if (equal type "removed")
+                        (remhash address records)
+                      (puthash address record records))
+                    (funcall callback type record data)))))
+      (set-process-filter
+       proc
+       (lambda (_proc chunk)
+         (setq pending (concat pending chunk))
+         (while (string-match "\n" pending)
+           (let ((line (substring pending 0 (match-beginning 0))))
+             (setq pending (substring pending (match-end 0)))
+             (when-let* (((not (string-empty-p line)))
+                         (message (ignore-errors (herdr--decode line))))
+               (pcase (alist-get 'method message)
+                 ("event" (take-event (alist-get 'params message)))
+                 ("missed" (take-snapshot (alist-get 'params message)))
+                 ('nil (when-let* ((snapshot (alist-get 'result message)))
+                         (take-snapshot snapshot))))))))))
     (set-process-sentinel
      proc
      (lambda (proc event)
@@ -916,9 +975,7 @@ calling CLOSED."
            (when (buffer-live-p buffer) (kill-buffer buffer)))
          (when (and closed (not (string-prefix-p "deleted" event)))
            (funcall closed)))))
-    (process-send-string proc
-                         (herdr--payload "events.subscribe"
-                                         `((subscriptions . ,subscriptions))))
+    (process-send-string proc (herdr--payload "events.subscribe" filter))
     proc))
 
 (provide 'herdr-core)

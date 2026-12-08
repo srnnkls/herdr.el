@@ -756,7 +756,7 @@ refuses while a live session holds the adapter. Keep adapter state on the sessio
 
 Adapters reach the host through `herdr-agent-resolve-session`, `herdr-agent-list`,
 `herdr-agent-send-text`, `herdr-agent-prompt`, `herdr-agent-adopt` and the `herdr-agent-session-`
-accessors. `herdr-agent-event-functions` sees every pane event after herdr.el has updated its own
+accessors. `herdr-agent-event-functions` sees every terminal event after herdr.el has updated its own
 records.
 
 ### Hooks and extension points

@@ -400,7 +400,7 @@ is `$XDG_CONFIG_HOME/herdr/sessions/NAME/herdr.sock`; `XDG_CONFIG_HOME` defaults
 | `herdr-usage-functions` | the entry | whenever an agent's model, effort or context is read; per key, the first answer wins over the pane's metadata tokens |
 | `herdr-entry-annotation-functions` | the entry | when a completion annotation is built; return a string to append |
 | `herdr-session-functions` | nothing | to list the entries of the session in scope; default `herdr-agent-sessions` |
-| `herdr-agent-event-functions` | server key, event type, event data | after each pane event |
+| `herdr-agent-event-functions` | server key, event type, agent entry | after each terminal event |
 | `herdr-agent-handoff-functions` | server key, alist of old to new terminal ids | once a server that went away answers again and its terminals are carried over |
 | `herdr-send-context-functions` | the agent entry | to provide context; the first string wins |
 | `herdr-message-compose-functions` | target, message, context | to build the prompt; the first string wins |
@@ -475,7 +475,7 @@ recent one.
 | `herdr-all-sessions` | every session Emacs knows of or finds a socket for |
 | `herdr-terminal-goto-prompt`, `herdr-terminal-screen` | go to an attached terminal's prompt, or read its screen |
 | `herdr-terminal-send`, `herdr-terminal-paste` | type or paste into an attached terminal |
-| `herdr-request`, `herdr-subscribe` | call a socket method, or subscribe to events, optionally told when the server ends the subscription |
+| `herdr-request`, `herdr-subscribe` | call a socket method, or follow the terminal events applied to their records, optionally told when the server ends the subscription |
 
 `herdr-api.el` defines one `herdr-api-` function per herdr socket API method.
 

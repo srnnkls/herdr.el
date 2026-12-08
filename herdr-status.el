@@ -2518,7 +2518,7 @@ keypress to begin.  With URGENT the redraw runs after
               (run-with-idle-timer delay nil #'herdr-status--refresh-buffers))))))
 
 (defconst herdr-status--lifecycle-events
-  '("pane.created" "pane.agent_detected" "pane.exited" "pane.closed")
+  '("created" "finished" "removed" "restarted" "lost" "status")
   "Herdr events that redraw without waiting for typing to settle.")
 
 (defun herdr-status--on-event (&rest _)
@@ -2527,8 +2527,8 @@ keypress to begin.  With URGENT the redraw runs after
 
 (defun herdr-status--on-agent-event (_server-key type _data)
   "Schedule a redraw after herdr event TYPE.
-A pane that arrives or ends redraws at once; any other change waits for
-typing to settle."
+A terminal that arrives, ends or changes status redraws at once; any
+other change waits for typing to settle."
   (herdr-status-request-refresh (member type herdr-status--lifecycle-events)))
 
 (add-hook 'herdr-agent-event-functions #'herdr-status--on-agent-event)

@@ -75,10 +75,14 @@ PROPERTIES must contain an `:arguments' action alist."
 (defvar herdr-agent--panes (make-hash-table :test #'equal)
   "Terminal IDs keyed by server and pane.")
 (defvar herdr-agent--subscriptions (make-hash-table :test #'equal)
-  "Lifecycle subscription processes keyed by server.")
+  "Terminal event subscription processes keyed by server.")
 
 (defvar herdr-agent-event-functions nil
-  "Functions called with server key, event type, and event data.")
+  "Functions called with a server key, an event type and an agent entry.
+The type is herdr-core's: \"snapshot\" for each terminal a subscription
+starts from, else the event's, such as \"created\", \"status\" or
+\"finished\".  The entry is the terminal after the event, as
+`herdr--terminal-entry' returns it.")
 
 (defvar herdr-agent-ready-functions nil
   "Functions called with an agent session started without waiting.
@@ -865,10 +869,6 @@ returns without waiting for the agent to be ready, as in
     (herdr-agent-session-buffer
      (herdr-agent-adopt entry :session (or (alist-get 'session entry) herdr-session)))))
 
-(defun herdr-agent--pane (data)
-  "Return pane data carried by DATA."
-  (or (alist-get 'pane data) data))
-
 (defun herdr-agent--index-pane (server-key pane)
   "Update SERVER-KEY's pane mapping from PANE."
   (let ((server-key (herdr-agent--canonical-server-key server-key)))
@@ -894,76 +894,34 @@ returns without waiting for the agent to be ready, as in
             (remhash key herdr-agent--panes)))
       (remhash key herdr-agent--panes))))
 
-(defun herdr-agent--handle-event (server-key type data)
-  "Apply TYPE's event DATA to SERVER-KEY's indexes."
+(defun herdr-agent--handle-event (server-key type record)
+  "Apply event TYPE about terminal RECORD to SERVER-KEY's indexes."
   (setq server-key (herdr-agent--canonical-server-key server-key))
-  (pcase type
-    ((or "pane.created" "pane.updated" "pane.moved")
-     (when (equal type "pane.moved")
-       (when-let* ((previous (alist-get 'previous_pane_id data)))
-         (remhash (cons server-key previous) herdr-agent--panes)))
-     (herdr-agent--index-pane server-key (herdr-agent--pane data)))
-    ("pane.agent_detected"
-     (when (alist-get 'released data)
-       (herdr-agent--release-pane server-key (alist-get 'pane_id data))))
-    ((or "pane.exited" "pane.closed")
-     (herdr-agent--release-pane server-key (alist-get 'pane_id data))))
-  (run-hook-with-args 'herdr-agent-event-functions server-key type data))
-
-(defconst herdr-agent--event-types
-  '("pane.created" "pane.agent_detected" "pane.exited" "pane.closed"
-    "pane.updated" "pane.moved")
-  "Pane lifecycle events `herdr-agent-subscribe' subscribes to.")
+  (let ((entry (herdr--terminal-entry record)))
+    (if (member type '("finished" "removed" "lost"))
+        (herdr-agent--release-pane server-key (alist-get 'pane_id entry))
+      (herdr-agent--index-pane server-key entry))
+    (run-hook-with-args 'herdr-agent-event-functions server-key type entry)))
 
 (defun herdr-agent-subscribe (server-key)
-  "Subscribe SERVER-KEY to generic agent lifecycle events."
+  "Follow SERVER-KEY's terminal events; return the subscription process."
   (let* ((server-key (herdr-agent--canonical-server-key server-key))
          (cached (gethash server-key herdr-agent--subscriptions)))
-    (if (and (= (length cached) (length herdr-agent--event-types))
-             (cl-every (lambda (process)
-                         (and (processp process) (process-live-p process)))
-                       cached))
+    (if (and (processp cached) (process-live-p cached))
         cached
-      (dolist (process cached)
-        (when (and (processp process) (process-live-p process))
-          (delete-process process)))
       (remhash server-key herdr-agent--subscriptions)
-      (let (candidates)
-        (condition-case err
-            (progn
-              (dolist (type herdr-agent--event-types)
-                (let ((process
-                       (herdr-agent--with-server server-key
-                         (herdr-subscribe
-                          (list type)
-                          (lambda (data)
-                            (herdr-agent--handle-event server-key type data))
-                          (lambda () (herdr-agent--server-lost server-key))))))
-                  (unless (and (processp process) (process-live-p process))
-                    (signal 'herdr-error (list "subscription did not return a live process")))
-                  (push process candidates)))
-              (setq candidates (nreverse candidates))
-              (unless (cl-every (lambda (process)
-                                  (and (processp process) (process-live-p process)))
-                                candidates)
-                (signal 'herdr-error (list "subscription batch contains a dead process")))
-              (puthash server-key candidates herdr-agent--subscriptions)
-              (herdr-agent--with-server server-key
-                (herdr-request-async
-                 "terminal.list" nil
-                 (lambda (result)
-                   (dolist (terminal (alist-get 'terminals result))
-                     (herdr-agent--index-pane server-key
-                                              (herdr--terminal-entry terminal))))
-                 #'ignore))
-              candidates)
-          (error
-           (dolist (process candidates)
-             (when (and (processp process) (process-live-p process))
-               (delete-process process)))
-           (if (eq (car err) 'herdr-error)
-               (signal (car err) (cdr err))
-             (signal 'herdr-error (list (error-message-string err))))))))))
+      (let ((process
+             (condition-case err
+                 (herdr-agent--with-server server-key
+                   (herdr-subscribe
+                    (lambda (type record _data)
+                      (herdr-agent--handle-event server-key type record))
+                    (lambda () (herdr-agent--server-lost server-key))))
+               (herdr-error (signal (car err) (cdr err)))
+               (error (signal 'herdr-error (list (error-message-string err)))))))
+        (unless (and (processp process) (process-live-p process))
+          (signal 'herdr-error (list "subscription did not return a live process")))
+        (puthash server-key process herdr-agent--subscriptions)))))
 
 ;;;; Handoffs
 

@@ -171,7 +171,7 @@ alist.  Returns the socket path."
   (unwind-protect
       (let* ((herdr-socket-path (herdr-tests--start-server (lambda (_) '((result)))))
              (before (herdr-tests--api-buffers))
-             (proc (herdr-subscribe '("pane.updated") #'ignore)))
+             (proc (herdr-subscribe #'ignore)))
         (should (= (herdr-tests--api-buffers) (1+ before)))
         (delete-process proc)
         (should (= (herdr-tests--api-buffers) before)))
@@ -251,27 +251,67 @@ alist.  Returns the socket path."
     (should-error (herdr-request "ping") :type 'herdr-error)
     (should-not (herdr-available-p))))
 
-(ert-deftest herdr-subscribe-delivers-event-data-not-the-event-kind ()
+(defun herdr-tests--server-send (&rest messages)
+  "Send MESSAGES from the fake server to every connected client."
+  (dolist (proc (process-list))
+    (when (and (string-prefix-p "herdr-test-server" (process-name proc))
+               (process-contact proc :remote))
+      (dolist (message messages)
+        (process-send-string proc (concat (json-serialize message) "\n")))))
+  (accept-process-output nil 0.05))
+
+(defun herdr-tests--event (seq type terminal data)
+  "Return the notification of event TYPE number SEQ about TERMINAL with DATA."
+  `((jsonrpc . "2.0") (method . "event")
+    (params . ((seq . ,seq) (type . ,type) (terminal . ,terminal) (data . ,data)))))
+
+(ert-deftest herdr-subscribe-applies-each-event-to-the-terminal-record ()
   (unwind-protect
-      (let* ((data '((pane_id . "w1:t1:p1") (terminal_id . "term-1")))
+      (let* ((t1 '((address . "t1") (state . "live") (pid . 7)
+                   (labels . ((ws . "a")))))
+             (t2 '((address . "t2") (state . "live") (labels . ((ws . "a")))))
+             (requests nil)
              (received nil)
              (herdr-socket-path
               (herdr-tests--start-server
-               (lambda (_request)
-                 `((event . "pane.updated") (data . ,data))))))
-        (herdr-subscribe '("pane.updated") (lambda (event) (setq received event)))
+               (lambda (request)
+                 (push request requests)
+                 `((id . ,(alist-get 'id request))
+                   (result . ((seq . 1) (terminals . [,t1]))))))))
+        (herdr-subscribe (lambda (type record _data)
+                           (push (list type (alist-get 'address record)
+                                       (alist-get 'state record)
+                                       (alist-get 'x (alist-get 'labels record)))
+                                 received))
+                         nil '((labels . ((ws . "a")))))
         (accept-process-output nil 0.05)
-        (should (equal received data)))
+        (herdr-tests--server-send
+         '((jsonrpc . "2.0") (method . "heartbeat") (params . ((seq . 1))))
+         (herdr-tests--event 2 "labels" "t1" '((labels . ((ws . "a") (x . "1")))))
+         (herdr-tests--event 2 "labels" "t1" '((labels . ((ws . "a") (x . "2")))))
+         (herdr-tests--event 3 "finished" "t1"
+                             '((reason . "killed") (exit_code . :null) (signal . 9)
+                               (finished_ms . 5)))
+         (herdr-tests--event 4 "created" "t2" t2)
+         `((jsonrpc . "2.0") (method . "missed")
+           (params . ((seq . 10) (terminals . [,t2]))))
+         (herdr-tests--event 9 "removed" "t2" nil))
+        (should (equal (alist-get 'params (car requests)) '((labels . ((ws . "a"))))))
+        (should (equal (nreverse received)
+                       '(("snapshot" "t1" "live" nil)
+                         ("labels" "t1" "live" "1")
+                         ("finished" "t1" "finished" "1")
+                         ("created" "t2" "live" nil)
+                         ("snapshot" "t2" "live" nil)
+                         ("removed" "t1" "finished" "1")))))
     (herdr-tests--teardown)))
 
 (ert-deftest herdr-subscribe-reports-a-subscription-the-server-ends ()
   (unwind-protect
       (let* ((herdr-socket-path (herdr-tests--start-server (lambda (_) '((result)))))
              (closed 0)
-             (ended (herdr-subscribe '("pane.updated") #'ignore
-                                     (lambda () (cl-incf closed))))
-             (deleted (herdr-subscribe '("pane.updated") #'ignore
-                                       (lambda () (cl-incf closed)))))
+             (ended (herdr-subscribe #'ignore (lambda () (cl-incf closed))))
+             (deleted (herdr-subscribe #'ignore (lambda () (cl-incf closed)))))
         (accept-process-output nil 0.05)
         (delete-process deleted)
         (should (= closed 0))
