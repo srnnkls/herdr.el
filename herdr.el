@@ -148,7 +148,8 @@ Its `ws' label names the workspace it belongs to, as `workspace_id'.
 `pane_id' repeats the terminal's address.  Only a terminal running an
 agent names one as its `agent'.  The `session.' labels an agent's hook
 sets on its terminal make up its `agent_session', as
-`herdr--labelled-agent-session' reads them, and stay out of `tokens'."
+`herdr--labelled-agent-session' reads them, and stay out of `tokens'.
+`parent' is the address of the terminal it was started from, if any."
   (let* ((address (alist-get 'address terminal))
          (status (alist-get 'status terminal))
          (labels (alist-get 'labels terminal))
@@ -173,6 +174,7 @@ sets on its terminal make up its `agent_session', as
                                (memq (car label) herdr--agent-session-labels))
                              labels))
       (cwd . ,(alist-get 'cwd terminal))
+      (parent . ,(alist-get 'parent terminal))
       (foreground_cwd . ,(alist-get 'cwd (alist-get 'foreground terminal))))))
 
 (defun herdr--labelled-agent-session (labels agent)
