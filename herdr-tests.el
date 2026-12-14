@@ -1497,5 +1497,13 @@ unreachable herdr does."
   (should (equal (herdr--terminal-agent-name '((status (app . "codex")))) "codex"))
   (should (equal (herdr--terminal-agent-name '((argv "/usr/bin/sh"))) "sh")))
 
+(ert-deftest herdr-terminal-running-a-harness-is-an-agent-before-its-first-status ()
+  (should (herdr--terminal-agent-p '((argv "claude"))))
+  (should (herdr--terminal-agent-p '((argv "/opt/bin/codex" "resume"))))
+  (should-not (herdr--terminal-agent-p '((argv "/usr/bin/sh"))))
+  (should (equal (alist-get 'agent (herdr--terminal-entry
+                                    '((address . "t1") (argv "claude"))))
+                 "claude")))
+
 (provide 'herdr-tests)
 ;;; herdr-tests.el ends here

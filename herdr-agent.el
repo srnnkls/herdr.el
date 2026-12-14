@@ -25,36 +25,6 @@
   key server terminal kind name requested-name agent-session project workspace pane
   buffer attachment-process state ownership cleanup adapter adapter-state)
 
-(defvar herdr-agent-harnesses
-  '(("claude" :label "Claude Code"
-     :arguments ((start) (continue "--continue")
-                 (resume "--resume" :reference)
-                 (branch "--resume" :reference "--fork-session"))
-     :sessions herdr-agent-claude-sessions
-     :stash "\C-s")
-    ("codex" :label "Codex"
-     :arguments ((start) (continue "resume" "--last")
-                 (resume "resume" :reference)
-                 (branch "fork" :reference))
-     :sessions herdr-agent-codex-sessions)
-    ("pi" :label "Pi"
-     :arguments ((start) (continue "--continue")
-                 (resume "--session" :reference)
-                 (branch "--fork" :reference)))
-    ("omp" :label "Oh My Pi"
-     :arguments ((start) (continue "--continue")
-                 (resume "--session" :reference)
-                 (branch "--fork" :reference))))
-  "Harness descriptors keyed by Herdr agent kind.
-`:arguments' says how the harness starts, continues and resumes, and
-how it branches a copy of a session under a new one, where it can;
-`:sessions', where given, is a function of a directory returning the
-sessions started there, newest first, as lists of the reference `resume'
-takes, a title or nil, and the time the session was last written.
-`:stash', where given, is the raw bytes of the key that sets aside the
-draft in the harness's prompt, which the harness puts back once the next
-message is submitted.")
-
 (defun herdr-agent-register-harness (kind &rest properties)
   "Register KIND with descriptor PROPERTIES.
 PROPERTIES must contain an `:arguments' action alist."

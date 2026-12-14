@@ -124,6 +124,36 @@ and friends."
   "Return the live herdr-core terminals."
   (alist-get 'terminals (herdr-api-terminal-list)))
 
+(defvar herdr-agent-harnesses
+  '(("claude" :label "Claude Code"
+     :arguments ((start) (continue "--continue")
+                 (resume "--resume" :reference)
+                 (branch "--resume" :reference "--fork-session"))
+     :sessions herdr-agent-claude-sessions
+     :stash "\C-s")
+    ("codex" :label "Codex"
+     :arguments ((start) (continue "resume" "--last")
+                 (resume "resume" :reference)
+                 (branch "fork" :reference))
+     :sessions herdr-agent-codex-sessions)
+    ("pi" :label "Pi"
+     :arguments ((start) (continue "--continue")
+                 (resume "--session" :reference)
+                 (branch "--fork" :reference)))
+    ("omp" :label "Oh My Pi"
+     :arguments ((start) (continue "--continue")
+                 (resume "--session" :reference)
+                 (branch "--fork" :reference))))
+  "Harness descriptors keyed by Herdr agent kind.
+`:arguments' says how the harness starts, continues and resumes, and
+how it branches a copy of a session under a new one, where it can;
+`:sessions', where given, is a function of a directory returning the
+sessions started there, newest first, as lists of the reference `resume'
+takes, a title or nil, and the time the session was last written.
+`:stash', where given, is the raw bytes of the key that sets aside the
+draft in the harness's prompt, which the harness puts back once the next
+message is submitted.")
+
 (defcustom herdr-agent-app-kinds '(("claude-code" . "claude"))
   "Harness kinds of the apps that name themselves otherwise in their status.
 Each entry maps the `app' a program reports to herdr-core to the kind
@@ -196,8 +226,14 @@ transcript, and `start' the reason the harness gave for starting it."
                       (start . ,(funcall label 'session.source))))))))
 
 (defun herdr--terminal-agent-p (terminal)
-  "Return non-nil when TERMINAL runs an agent: one reporting its status."
-  (or (alist-get 'status terminal) (alist-get 'template terminal)))
+  "Return non-nil when TERMINAL runs an agent.
+It does once it reports its status, when a template started it, and
+from its start when its program is a harness `herdr-agent-harnesses'
+knows."
+  (or (alist-get 'status terminal)
+      (alist-get 'template terminal)
+      (when-let* ((program (car (alist-get 'argv terminal))))
+        (assoc (file-name-nondirectory program) herdr-agent-harnesses))))
 
 (defun herdr-agents ()
   "Return the herdr-core terminals running agents, as agent entries."
