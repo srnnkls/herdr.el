@@ -1088,6 +1088,23 @@ unreachable herdr does."
       (should (equal (alist-get 'second results) agents))
       (should-not herdr-tests--waits))))
 
+(ert-deftest herdr-prefetch-rounds-asks-again-what-an-earlier-call-read-before-a-write ()
+  (herdr-tests--with-async-herdr
+    (let* ((herdr-socket-path "/tmp/herdr-rounds-write.sock")
+           (read (lambda ()
+                   (condition-case nil
+                       (herdr-request "terminal.list")
+                     (herdr-error 'unreachable))))
+           (results nil)
+           (lead (herdr-prefetch-rounds read #'ignore)))
+      (herdr--payload "terminal.rm" '((terminal . "t1")))
+      (herdr-prefetch-rounds read (lambda (value) (push value results)) nil lead)
+      (should (= (herdr-tests--async-count herdr-socket-path "terminal.list") 2))
+      (funcall (nth 3 (herdr-tests--async-request herdr-socket-path "terminal.list"))
+               '((terminals)))
+      (should (equal results '(((terminals)))))
+      (should-not herdr-tests--waits))))
+
 (ert-deftest herdr-prefetch-rounds-records-a-read-it-does-not-know-as-a-lookup ()
   (herdr-tests--with-async-herdr
     (let ((herdr-socket-path "/tmp/herdr-rounds-explain.sock")

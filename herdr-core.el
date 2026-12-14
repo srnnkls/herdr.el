@@ -67,6 +67,10 @@ so a server needs one for every step of discovery its readers take."
 
 (defvar herdr--request-counter 0)
 
+(defvar herdr--writes 0
+  "How many writes Emacs has sent herdr.
+An answer read before a write may no longer hold after it.")
+
 (defun herdr-project-root (&optional directory)
   "Return the root of the project holding DIRECTORY, or nil.
 Asks projectile when it is loaded, otherwise project.el."
@@ -178,6 +182,8 @@ Pass `:false' or `:null' to send those JSON values explicitly."
 
 (defun herdr--payload (method params)
   "Return the request line sending METHOD with PARAMS."
+  (unless (herdr--lookup-method-p method)
+    (cl-incf herdr--writes))
   (concat (json-serialize `((id . ,(format "emacs:%d" (cl-incf herdr--request-counter)))
                             (method . ,method)
                             (params . ,params)))
@@ -457,7 +463,8 @@ FOLLOWERS are later calls' settle functions waiting on the same answer.")
   (queued (make-hash-table :test #'equal)
           :documentation "Keys of the work already queued for after a run.")
   (misses nil :documentation "(KEY SERVER FETCH) of each lookup the run lacked.")
-  (after nil :documentation "Work queued during the run, newest first."))
+  (after nil :documentation "Work queued during the run, newest first.")
+  (writes herdr--writes :documentation "`herdr--writes' as the call began."))
 
 (defun herdr-prefetch-rounds (function callback &optional errback previous)
   "Run FUNCTION in rounds that fetch what it misses, without waiting.
@@ -474,7 +481,9 @@ follows: the call settles exactly once, through one or the other.
 A lookup that failed is not asked again within the call.  PREVIOUS,
 the handle an earlier call returned, and the calls it still follows
 answer a lookup this call has out; a lookup PREVIOUS still has out is
-followed instead of sent again.  Return this call's handle."
+followed instead of sent again, unless PREVIOUS began before Emacs last
+wrote to herdr: its answer may predate the write.  Return this call's
+handle."
   (let ((rounds (herdr--rounds-create :function function :callback callback
                                       :errback errback :previous previous)))
     (herdr--round-run rounds)
@@ -602,7 +611,8 @@ A run asked for while one is in progress follows it."
 (defun herdr--round-send-batch (rounds server misses)
   "Fetch MISSES for ROUNDS as SERVER's batch.
 A lookup the previous call still has out is not sent again: this call
-follows that call's answer."
+follows that call's answer, unless Emacs wrote to herdr since that call
+began."
   (let ((previous (herdr--rounds-previous rounds)))
     (puthash server (+ (length misses) (gethash server (herdr--rounds-outstanding rounds) 0))
              (herdr--rounds-outstanding rounds))
@@ -612,6 +622,7 @@ follows that call's answer."
       (let ((settle (lambda (failure answer)
                       (herdr--round-settle rounds key server failure answer))))
         (if-let* ((out (and previous
+                            (= (herdr--rounds-writes previous) herdr--writes)
                             (gethash key (herdr--rounds-in-flight previous)))))
             (setcdr out (cons settle (cdr out)))
           (condition-case error

@@ -473,18 +473,25 @@
   (let ((herdr--recent-session-targets nil)
         (herdr-session-functions '(herdr-agent-sessions))
         (requests nil)
+        (answered nil)
         (buffer (generate-new-buffer " *herdr-status-test*")))
     (unwind-protect
-        (cl-letf (((symbol-function 'herdr--send-request)
-                   (lambda (method _params _timeout)
-                     (push method requests)
-                     (pcase method
-                       ("terminal.list" '((terminals)))))))
+        (cl-letf (((symbol-function 'herdr-request-async)
+                   (lambda (method _params callback &optional _errback _timeout)
+                     (push (cons method callback) requests)
+                     t)))
           (with-current-buffer buffer
             (herdr-status-mode)
-            (herdr-status-refresh))
-          (should (member "terminal.list" requests))
-          (should (equal requests (seq-uniq requests))))
+            (herdr-status-refresh)
+            (while-let ((request (seq-find (lambda (request) (not (memq request answered)))
+                                           requests)))
+              (push request answered)
+              (funcall (cdr request)
+                       (pcase (car request)
+                         ("terminal.list" '((terminals)))))))
+          (let ((methods (mapcar #'car requests)))
+            (should (member "terminal.list" methods))
+            (should (equal methods (seq-uniq methods)))))
       (kill-buffer buffer))))
 
 (ert-deftest herdr-status-event-refresh-waits-while-the-user-types ()
@@ -495,8 +502,8 @@
     (herdr-status-tests--with-dashboard
       (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) t))
                 ((symbol-function 'herdr-status--input-busy-p) (lambda () busy))
-                ((symbol-function 'herdr-status-refresh)
-                 (lambda () (cl-incf refreshes))))
+                ((symbol-function 'herdr-status--refresh-rounds)
+                 (lambda (&optional _cached) (cl-incf refreshes))))
         (unwind-protect
             (progn
               (herdr-status--refresh-buffers)
@@ -519,8 +526,8 @@
     (herdr-status-tests--with-dashboard
       (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) t))
                 ((symbol-function 'herdr-status--input-busy-p) (lambda () t))
-                ((symbol-function 'herdr-status-refresh)
-                 (lambda () (cl-incf refreshes))))
+                ((symbol-function 'herdr-status--refresh-rounds)
+                 (lambda (&optional _cached) (cl-incf refreshes))))
         (unwind-protect
             (progn
               (herdr-status--on-agent-event "server" "title" nil)

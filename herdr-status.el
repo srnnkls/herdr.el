@@ -1978,12 +1978,13 @@ this a redraw calls itself from inside its own requests until Emacs
 runs out of stack.")
 
 (defun herdr-status-refresh ()
-  "Re-fetch the herdr-core terminals and redraw the dashboard."
+  "Re-fetch the herdr-core terminals and redraw the dashboard.
+The dashboard redraws as herdr answers, without waiting for it."
   (interactive)
   (unless (derived-mode-p 'herdr-status-mode)
     (user-error "Not a herdr status buffer"))
   (unless herdr-status--refreshing
-    (herdr-status--redraw)))
+    (herdr-status--refresh-rounds)))
 
 (defun herdr-status--sections (section)
   "Return SECTION and every section under it."
@@ -2367,9 +2368,7 @@ to the next such refresh."
 (defun herdr-status--redraw-round (buffer &optional cached)
   "Redraw dashboard BUFFER for a round, from its last records when CACHED."
   (with-current-buffer buffer
-    (if cached
-        (herdr-status--redraw t)
-      (herdr-status-refresh))))
+    (herdr-status--redraw cached)))
 
 (defun herdr-status--refresh-shown-buffers ()
   "Redraw every dashboard a window shows, and mark the others stale."
