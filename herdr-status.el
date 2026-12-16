@@ -2669,7 +2669,7 @@ DIRECTORY is the default, and any other directory may be typed."
                               (herdr-status--worktrees default))
                       nil nil nil nil (abbreviate-file-name default)))))
 
-(defun herdr-status-new-agent (&optional kind root args resume)
+(defun herdr-status-new-agent (&optional kind root args resume name env)
   "Start KIND in a new herdr-core terminal, and return its agent session.
 The row at point says which directory to work in and which workspace
 the terminal is labelled with; away from a row the dashboard's own
@@ -2678,7 +2678,9 @@ start arguments.  Inside a herd's section the agent joins that herd.
 KIND defaults to the harness at point, then to
 `herdr-status-new-harness'.  RESUME non-nil reads one of KIND's sessions
 started in that directory or another worktree of its repository and
-resumes it there instead of starting afresh."
+resumes it there instead of starting afresh, ARGS following its resume
+arguments.  NAME names the agent, and ENV, an alist of variable names
+and values, is the environment it runs with over herdr-core's own."
   (interactive)
   (let* ((herd (herdr-herd--section-value 'herdr-status-herd))
          (kind (or kind (herdr-status--new-harness)))
@@ -2693,10 +2695,13 @@ resumes it there instead of starting afresh."
          (root (or (cdr past) root))
          (started (if reference
                       (herdr-agent-start-session
-                       kind nil :project-root root :workspace workspace :wait nil
-                       :args (herdr-agent--native-args kind 'resume reference))
-                    (herdr-agent-start kind nil :project-root root
-                                       :workspace workspace :args args :wait nil))))
+                       kind name :project-root root :workspace workspace :wait nil
+                       :args (append (herdr-agent--native-args kind 'resume reference)
+                                     args)
+                       :env env)
+                    (herdr-agent-start kind name :project-root root
+                                       :workspace workspace :args args :env env
+                                       :wait nil))))
     (when herd (herdr-herd-enlist started herd))
     (herdr-status-request-refresh)
     started))
@@ -2752,12 +2757,336 @@ See `herdr-status-new-terminal' and `herdr-status-new-agent'."
                         #'herdr-status-new-agent)))
 
 (defun herdr-status-new-choosing ()
-  "As `herdr-status-new', reading the worktree, and the harness of an agent."
+  "As `herdr-status-new', reading the worktree of a terminal.
+An agent is set up in `herdr-status-new-menu' instead."
   (interactive)
   (if (herdr-status--in-terminals-p)
       (herdr-status-new-terminal
        (herdr-status-read-worktree (herdr-status--new-agent-root)))
-    (call-interactively #'herdr-status-new-agent-of-harness)))
+    (call-interactively #'herdr-status-new-menu)))
+
+(defun herdr-status--env-alist (assignments)
+  "Return ASSIGNMENTS, strings of the form NAME=VALUE, as an alist.
+A VALUE may be empty, which leaves NAME set and empty."
+  (mapcar (lambda (assignment)
+            (pcase (string-search "=" assignment)
+              ('nil (user-error "Not NAME=VALUE: %s" assignment))
+              (0 (user-error "No variable name: %s" assignment))
+              (index (cons (intern (substring assignment 0 index))
+                           (substring assignment (1+ index))))))
+          assignments))
+
+;;;; New-agent menu
+
+(defconst herdr-status--new-menu-values-key 'herdr-status-new-menu-harnesses
+  "Key in `transient-values' under which each harness's launch is saved.")
+
+(defvar herdr-status--new-menu-set nil
+  "Launch configurations set for this session, keyed by harness.
+Each is a plist of the harness's own `:args', `:env' and `:extra'.")
+
+(defvar herdr-status--harness-candidates (make-hash-table :test #'equal)
+  "Values offered for a harness's flags, gathered once per opening of the menu.")
+
+(defun herdr-status--new-menu-config (kind)
+  "Return KIND's launch configuration: the one set this session, else saved."
+  (or (cdr (assoc kind herdr-status--new-menu-set))
+      (cdr (assoc kind (alist-get herdr-status--new-menu-values-key
+                                  transient-values)))))
+
+(defun herdr-status--new-menu-scope ()
+  "Return the launch the new-agent menu starts from, as point suggests.
+It is a plist of `:harness', `:name', the worktree as `:root', `:env'
+and the free-form `:extra' flags."
+  (let* ((kind (herdr-status--new-harness))
+         (config (herdr-status--new-menu-config kind)))
+    (list :harness kind :name nil :root (herdr-status--new-agent-root)
+          :env (plist-get config :env) :extra (plist-get config :extra))))
+
+(defun herdr-status--new-menu-launch ()
+  "Return the launch the open new-agent menu describes."
+  (oref transient--prefix scope))
+
+(defun herdr-status--new-menu-put (property value)
+  "Set PROPERTY of the open new-agent menu's launch to VALUE."
+  (oset transient--prefix scope
+        (plist-put (copy-sequence (herdr-status--new-menu-launch)) property value)))
+
+(defun herdr-status--new-menu-current-config ()
+  "Return the open new-agent menu's configuration of its harness."
+  (let ((launch (herdr-status--new-menu-launch)))
+    (list :args (transient-get-value)
+          :env (plist-get launch :env)
+          :extra (plist-get launch :extra))))
+
+(defun herdr-status--new-menu-take-up (kind)
+  "Take up KIND's launch configuration in the open new-agent menu."
+  (let ((config (herdr-status--new-menu-config kind)))
+    (herdr-status--new-menu-put :env (plist-get config :env))
+    (herdr-status--new-menu-put :extra (plist-get config :extra))
+    (transient-prefix-set (plist-get config :args))))
+
+(defclass herdr-status--new-menu-prefix (transient-prefix) ()
+  "The new-agent menu, whose value is set and saved per harness.")
+
+(cl-defmethod transient-init-value ((obj herdr-status--new-menu-prefix))
+  "Set OBJ's value to the flags its harness was last set or saved with."
+  (oset obj value (plist-get (herdr-status--new-menu-config
+                              (plist-get (oref obj scope) :harness))
+                             :args)))
+
+(cl-defmethod transient-set-value ((obj herdr-status--new-menu-prefix))
+  "Set OBJ's configuration of its harness for this session."
+  (setf (alist-get (plist-get (oref obj scope) :harness)
+                   herdr-status--new-menu-set nil nil #'equal)
+        (herdr-status--new-menu-current-config)))
+
+(cl-defmethod transient-save-value ((obj herdr-status--new-menu-prefix))
+  "Save OBJ's configuration of its harness for later sessions too."
+  (let ((kind (plist-get (oref obj scope) :harness))
+        (config (herdr-status--new-menu-current-config)))
+    (setf (alist-get kind herdr-status--new-menu-set nil nil #'equal) config)
+    (setf (alist-get kind (alist-get herdr-status--new-menu-values-key
+                                     transient-values)
+                     nil nil #'equal)
+          config)
+    (transient-save-values)))
+
+(cl-defmethod transient-reset-value ((obj herdr-status--new-menu-prefix))
+  "Forget the configuration set and saved for OBJ's harness."
+  (let ((kind (plist-get (oref obj scope) :harness)))
+    (setf (alist-get kind herdr-status--new-menu-set nil 'remove #'equal) nil)
+    (setf (alist-get kind (alist-get herdr-status--new-menu-values-key
+                                     transient-values)
+                     nil 'remove #'equal)
+          nil)
+    (transient-save-values)
+    (herdr-status--new-menu-take-up kind)))
+
+(defclass herdr-status--launch-variable (transient-variable)
+  ((always-read :initform t)
+   (formatter :initarg :formatter :initform nil))
+  "An infix of the new-agent menu that sets one property of its launch.
+`variable' names the property.  With `choices', the key cycles through
+them, and `reader' reads a choice under a prefix argument.")
+
+(cl-defmethod transient-init-value ((obj herdr-status--launch-variable))
+  "Set OBJ's value from the open menu's launch."
+  (oset obj value (plist-get (herdr-status--new-menu-launch) (oref obj variable))))
+
+(defun herdr-status--launch-choices (obj)
+  "Return the choices of the launch variable OBJ."
+  (let ((choices (oref obj choices)))
+    (if (functionp choices) (funcall choices) choices)))
+
+(cl-defmethod transient-infix-read ((obj herdr-status--launch-variable))
+  "Cycle OBJ to its next choice, or read its value with its reader."
+  (let ((choices (herdr-status--launch-choices obj)))
+    (if (and choices (not (or transient-prefer-reading-value current-prefix-arg)))
+        (or (cadr (member (oref obj value) choices)) (car choices))
+      (funcall (oref obj reader) (transient-prompt obj) nil nil))))
+
+(cl-defmethod transient-infix-set ((obj herdr-status--launch-variable) value)
+  "Set OBJ to VALUE in the open menu's launch.
+A new harness brings its own configuration with it."
+  (oset obj value value)
+  (herdr-status--new-menu-put (oref obj variable) value)
+  (when (eq (oref obj variable) :harness)
+    (herdr-status--new-menu-take-up value)))
+
+(cl-defmethod transient-format-value ((obj herdr-status--launch-variable))
+  "Show OBJ's value, or all its choices with the chosen one lit."
+  (let ((value (oref obj value))
+        (choices (herdr-status--launch-choices obj))
+        (bar (propertize "|" 'face 'transient-inactive-value)))
+    (cond (choices
+           (concat (propertize "[" 'face 'transient-inactive-value)
+                   (mapconcat (lambda (choice)
+                                (propertize choice 'face
+                                            (if (equal choice value)
+                                                'transient-value
+                                              'transient-inactive-value)))
+                              choices bar)
+                   (propertize "]" 'face 'transient-inactive-value)))
+          (value
+           (propertize (funcall (or (oref obj formatter) #'identity) value)
+                       'face 'transient-value))
+          (t (propertize "unset" 'face 'transient-inactive-value)))))
+
+(defun herdr-status--harness-kinds ()
+  "Return the kinds of the registered harnesses."
+  (mapcar #'car herdr-agent-harnesses))
+
+(defun herdr-status--format-env (env)
+  "Return the environment alist ENV as NAME=VALUE words."
+  (mapconcat (lambda (cell) (format "%s=%s" (car cell) (cdr cell))) env " "))
+
+(defun herdr-status--read-launch-harness (prompt _initial _history)
+  "Read a harness with PROMPT."
+  (completing-read prompt (herdr-status--harness-kinds) nil t nil nil
+                   (plist-get (herdr-status--new-menu-launch) :harness)))
+
+(defun herdr-status--read-launch-name (prompt _initial _history)
+  "Read an agent name with PROMPT; an empty one leaves the name to herdr."
+  (let ((name (read-string prompt (plist-get (herdr-status--new-menu-launch) :name))))
+    (unless (string-blank-p name) name)))
+
+(defun herdr-status--read-launch-worktree (_prompt _initial _history)
+  "Read the worktree the agent works in."
+  (herdr-status-read-worktree (plist-get (herdr-status--new-menu-launch) :root)))
+
+(defun herdr-status--read-launch-env (prompt _initial _history)
+  "Read NAME=VALUE assignments with PROMPT, separated by commas."
+  (herdr-status--env-alist
+   (completing-read-multiple
+    prompt nil nil nil
+    (string-join (mapcar (lambda (cell) (format "%s=%s" (car cell) (cdr cell)))
+                         (plist-get (herdr-status--new-menu-launch) :env))
+                 ","))))
+
+(defun herdr-status--read-launch-extra (prompt _initial _history)
+  "Read free-form flags with PROMPT, split as a shell would split them."
+  (let ((extra (read-string prompt (plist-get (herdr-status--new-menu-launch) :extra))))
+    (unless (string-blank-p extra) extra)))
+
+(transient-define-infix herdr-status-new-menu:harness ()
+  :class 'herdr-status--launch-variable
+  :variable :harness
+  :description "harness"
+  :choices #'herdr-status--harness-kinds
+  :reader #'herdr-status--read-launch-harness
+  :prompt "Harness: ")
+
+(transient-define-infix herdr-status-new-menu:name ()
+  :class 'herdr-status--launch-variable
+  :variable :name
+  :description "name"
+  :reader #'herdr-status--read-launch-name
+  :prompt "Agent name: ")
+
+(transient-define-infix herdr-status-new-menu:worktree ()
+  :class 'herdr-status--launch-variable
+  :variable :root
+  :description "worktree"
+  :formatter #'abbreviate-file-name
+  :reader #'herdr-status--read-launch-worktree)
+
+(transient-define-infix herdr-status-new-menu:env ()
+  :class 'herdr-status--launch-variable
+  :variable :env
+  :description "env"
+  :formatter #'herdr-status--format-env
+  :reader #'herdr-status--read-launch-env
+  :prompt "NAME=VALUE: ")
+
+(transient-define-infix herdr-status-new-menu:extra ()
+  :class 'herdr-status--launch-variable
+  :variable :extra
+  :description "extra flags"
+  :reader #'herdr-status--read-launch-extra
+  :prompt "Extra flags: ")
+
+(defun herdr-status--read-harness-value (prompt initial history)
+  "Read the value of a harness flag with PROMPT, INITIAL and HISTORY.
+The harness's `:candidates' for the flag are offered, and any other
+value may be typed."
+  (let* ((launch (herdr-status--new-menu-launch))
+         (kind (plist-get launch :harness))
+         (argument (oref (transient-suffix-object) argument))
+         (source (cdr (assoc argument (plist-get (herdr-agent--harness kind t)
+                                                 :candidates))))
+         (candidates (with-memoization
+                         (gethash (cons kind argument) herdr-status--harness-candidates)
+                       (and source (ignore-errors
+                                     (funcall source (plist-get launch :root)))))))
+    (completing-read prompt candidates nil nil initial history)))
+
+(defun herdr-status--flag-prompt (description)
+  "Return the prompt reading a flag described as DESCRIPTION."
+  (concat (upcase (substring description 0 1)) (substring description 1) ": "))
+
+(defun herdr-status--harness-flag-spec (spec candidates)
+  "Return the infix SPEC, prompting by its description.
+SPEC is (KEY DESCRIPTION ARGUMENT . PROPERTIES).  Where CANDIDATES, a
+map of arguments to the functions returning the values they offer, has
+its argument, its value is read with completion."
+  (pcase-let* ((`(,key ,description ,argument . ,properties) spec))
+    (append (list key description argument)
+            properties
+            (unless (plist-member properties :prompt)
+              (list :prompt (herdr-status--flag-prompt description)))
+            (and (assoc argument candidates)
+                 (not (plist-member properties :reader))
+                 (list :reader #'herdr-status--read-harness-value)))))
+
+(defun herdr-status--new-menu-flags (_children)
+  "Return the infixes of the chosen harness's `:flags'."
+  (when-let* ((descriptor (herdr-agent--harness
+                           (plist-get (herdr-status--new-menu-launch) :harness) t))
+              (flags (plist-get descriptor :flags)))
+    (transient-parse-suffixes
+     'herdr-status-new-menu
+     (mapcar (lambda (spec)
+               (herdr-status--harness-flag-spec spec (plist-get descriptor :candidates)))
+             flags))))
+
+(defun herdr-status--new-menu-flags-description ()
+  "Return the heading of the chosen harness's flags."
+  (let ((kind (plist-get (herdr-status--new-menu-launch) :harness)))
+    (or (plist-get (herdr-agent--harness kind t) :label) kind)))
+
+(defun herdr-status--launch (launch args resume)
+  "Start LAUNCH with the harness's own ARGS, resuming when RESUME is non-nil.
+LAUNCH is a plist of `:harness', `:name', `:root', `:env' and `:extra'."
+  (herdr-status-new-agent
+   (plist-get launch :harness) (plist-get launch :root)
+   (append args (and-let* ((extra (plist-get launch :extra)))
+                  (split-string-shell-command extra)))
+   resume (plist-get launch :name) (plist-get launch :env)))
+
+(defun herdr-status-new-menu-start (launch args)
+  "Start the agent LAUNCH describes, with the harness's own ARGS.
+LAUNCH is as in `herdr-status--launch'."
+  (interactive (list (transient-scope 'herdr-status-new-menu)
+                     (transient-args 'herdr-status-new-menu)))
+  (herdr-status--launch launch args nil))
+
+(defun herdr-status-new-menu-resume (launch args)
+  "Resume a past session as LAUNCH describes, with the harness's own ARGS.
+LAUNCH is as in `herdr-status--launch'."
+  (interactive (list (transient-scope 'herdr-status-new-menu)
+                     (transient-args 'herdr-status-new-menu)))
+  (herdr-status--launch launch args t))
+
+;;;###autoload (autoload 'herdr-status-new-menu "herdr-status" nil t)
+(transient-define-prefix herdr-status-new-menu ()
+  "Set up a new agent: its harness, the harness's flags, and its environment.
+The harness starts as the one at point and cycles on its key; another
+harness shows its own `:flags' from `herdr-agent-harnesses', offering
+its `:candidates'.  The worktree starts as the directory at point.  Each
+environment entry is NAME=VALUE, where an empty VALUE leaves NAME empty,
+as `ANTHROPIC_BASE_URL=' does.  Extra flags are split as a shell would.
+\\`C-x s' sets, and \\`C-x C-s' saves, the flags, environment and extra
+flags of the chosen harness, which it starts from the next time."
+  :class 'herdr-status--new-menu-prefix
+  :refresh-suffixes t
+  ["Agent"
+   ("-h" herdr-status-new-menu:harness)
+   ("-n" herdr-status-new-menu:name)
+   ("-w" herdr-status-new-menu:worktree)
+   ("-e" herdr-status-new-menu:env)
+   ("-x" herdr-status-new-menu:extra)]
+  [:description
+   herdr-status--new-menu-flags-description
+   :setup-children
+   herdr-status--new-menu-flags]
+  ["Launch"
+   ("N" "new" herdr-status-new-menu-start)
+   ("r" "resume a past session" herdr-status-new-menu-resume)]
+  (interactive)
+  (clrhash herdr-status--harness-candidates)
+  (transient-setup 'herdr-status-new-menu nil nil
+                   :scope (herdr-status--new-menu-scope)))
 
 (defcustom herdr-status-rename-prefill t
   "Whether `herdr-status-rename' starts from what is renamed is called now.
@@ -3132,7 +3461,7 @@ Every suffix here is bound directly in `herdr-status-mode-map' as well."
      :description (lambda () (if (herdr-status--in-terminals-p)
                                  "new terminal"
                                (format "new %s" (herdr-status--new-harness)))))
-    ("N" "new, choosing where" herdr-status-new-choosing)
+    ("N" "new, choosing harness, flags, env" herdr-status-new-choosing)
     ("r" "resume a past session" herdr-status-resume)
     ("R" "rename" herdr-status-rename)
     ("M-R" "rename afresh" herdr-status-rename-afresh)

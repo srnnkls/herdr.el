@@ -101,7 +101,8 @@ While a message is being written:
 | `herdr-status-visit` | `RET` | show the row's agent or terminal, attaching it; `C-u` goes through `herdr-agent-switch` |
 | `herdr-status-visit-other-window` | `o` | show the row's agent or terminal in another window |
 | `herdr-status-new` | `n` | in the `Terminals` section start the user's shell in a new terminal where the row works, labelled with its workspace (`herdr-status-new-terminal`); elsewhere start the harness at point, or `herdr-status-new-harness`, there, and inside a herd's section the agent joins that herd |
-| `herdr-status-new-choosing` | `N` | as `n`, reading the worktree, and for an agent the harness |
+| `herdr-status-new-choosing` | `N` | as `n`, reading the worktree of a terminal; for an agent, opens `herdr-status-new-menu` |
+| `herdr-status-new-menu` | | sets up a new agent: harness (cycles on `-h`), name, worktree, `NAME=VALUE` environment, extra flags, and the harness's own `:flags`; `C-x s` / `C-x C-s` set / save them per harness; `N` starts it, `r` resumes a past session |
 | `herdr-status-new-terminal` | | start the user's shell in a new terminal with the row's directory and `ws` label |
 | `herdr-status-rename` | `R` | rename the agent at point, or set the `name` label of the plain terminal at point |
 | `herdr-status-rename-afresh` | `M-R` | rename the agent at point to the name `herdr-agent-name-function` gives it now, offered for editing |
@@ -398,7 +399,7 @@ defaults to `~/.local/state`.
 
 | Variable | Holds |
 | --- | --- |
-| `herdr-agent-harnesses` | harness descriptors keyed by kind: `claude`, `codex`, `pi`, `omp` |
+| `herdr-agent-harnesses` | harness descriptors keyed by kind: `claude`, `codex`, `pi`, `omp`; `:flags` lists the transient infixes `herdr-status-new-menu` offers for the harness, `:candidates` the functions completing their values |
 | `herdr-status-predicates` | the dashboard's named filters: `project`, `workspace`, `attached` |
 | `herdr-message-history` | messages sent to agents, most recent first |
 | `herdr-entries-in-scope-function` | returns the entries a command reads a target from; the dashboard binds it to what it shows |

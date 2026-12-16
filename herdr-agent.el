@@ -756,12 +756,27 @@ Return the errors met doing so."
     (herdr-agent--register session))
   session)
 
+(defun herdr-agent--merge-env (base overrides)
+  "Return the environment alist BASE with OVERRIDES taking precedence.
+Keys may be strings or symbols; the result has symbols, as herdr-core's
+`terminal.run' takes them.  Without OVERRIDES, BASE is returned as it is."
+  (if (null overrides)
+      base
+    (let (merged)
+      (dolist (cell (append overrides base))
+        (let ((key (if (symbolp (car cell)) (car cell) (intern (car cell)))))
+          (unless (assq key merged)
+            (push (cons key (cdr cell)) merged))))
+      (nreverse merged))))
+
 (cl-defun herdr-agent-start-session
-    (kind name &key server-key project-root workspace args (attach t) timeout-ms
+    (kind name &key server-key project-root workspace args env (attach t) timeout-ms
           (wait t) parent)
   "Start KIND named NAME on SERVER-KEY for PROJECT-ROOT in WORKSPACE with ARGS.
-ATTACH controls terminal attachment; TIMEOUT-MS limits startup; WAIT nil
-returns without waiting for the agent to be ready, as in
+ENV is an alist of variable names and values the harness runs with, over
+those its adapter sets; an empty value leaves the variable empty rather
+than unset.  ATTACH controls terminal attachment; TIMEOUT-MS limits
+startup; WAIT nil returns without waiting for the agent to be ready, as in
 `herdr-agent--take-up'.  PARENT, a terminal id, makes the agent's
 terminal a child of it that outlives it, so herdr-core tells PARENT
 when the agent finishes a turn, gets stuck, or exits; without PARENT
@@ -787,7 +802,8 @@ the terminal has no parent."
                        :server server-key :kind kind :name name :requested-name name
                        :project (herdr-agent--project project-root) :state 'starting)))
         (condition-case err
-            (let* ((env (herdr-agent--run-adapter session :prepare))
+            (let* ((env (herdr-agent--merge-env
+                         (herdr-agent--run-adapter session :prepare) env))
                    (args (or (herdr-agent--run-adapter session :arguments args)
                              args))
                    (agent (herdr--terminal-entry
@@ -998,15 +1014,16 @@ answers again."
             (cdr entry))))
 
 (cl-defun herdr-agent-start
-    (kind name &key server-key project-root workspace args (attach t) timeout-ms (wait t)
-          parent)
+    (kind name &key server-key project-root workspace args env (attach t) timeout-ms
+          (wait t) parent)
   "Start native KIND named NAME on SERVER-KEY for PROJECT-ROOT in WORKSPACE.
-ARGS follow KIND's own start arguments.  ATTACH controls terminal
+ARGS follow KIND's own start arguments and ENV is as in
+`herdr-agent-start-session'.  ATTACH controls terminal
 attachment; TIMEOUT-MS limits startup; WAIT nil returns without waiting
 for the agent to be ready; PARENT is as in `herdr-agent-start-session'."
   (herdr-agent-start-session
    kind name :server-key server-key :project-root project-root :workspace workspace
-   :args (append (herdr-agent--native-args kind 'start) args)
+   :args (append (herdr-agent--native-args kind 'start) args) :env env
    :attach attach :timeout-ms timeout-ms :wait wait :parent parent))
 
 (cl-defun herdr-agent-continue
@@ -1848,6 +1865,74 @@ groups buffers its own way answers for itself."
   "Send context at point to the last-used agent in the current workspace."
   (interactive)
   (herdr-agent--send-session 'workspace t))
+
+;;;; Candidates
+
+(defconst herdr-agent-claude-model-aliases '("sonnet" "opus" "haiku" "fable")
+  "Model aliases Claude Code resolves itself.")
+
+(defun herdr-agent--anthropic-models ()
+  "Return the models `ANTHROPIC_BASE_URL' lists, or nil when it lists none.
+An unset or empty base URL is Anthropic's own API, which needs a key to
+list its models, so nothing is asked for then."
+  (when-let* ((base (getenv "ANTHROPIC_BASE_URL"))
+              ((not (string-empty-p base)))
+              (buffer (ignore-errors
+                        (url-retrieve-synchronously
+                         (concat (string-trim-right base "/") "/v1/models") t t 2))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (goto-char (point-min))
+          (when (re-search-forward "\n\n" nil t)
+            (ignore-errors
+              (seq-keep (lambda (model) (gethash "id" model))
+                        (gethash "data" (json-parse-buffer))))))
+      (kill-buffer buffer))))
+
+(defun herdr-agent-claude-models (_directory)
+  "Return the models Claude Code can be started with.
+They are its own aliases and those the endpoint it talks to lists."
+  (append herdr-agent-claude-model-aliases (herdr-agent--anthropic-models)))
+
+(defun herdr-agent-claude-agents (directory)
+  "Return the subagents Claude Code knows in DIRECTORY and for the user."
+  (delete-dups
+   (mapcan (lambda (agents)
+             (and (file-directory-p agents)
+                  (mapcar #'file-name-base (directory-files agents nil "\\.md\\'"))))
+           (list (expand-file-name ".claude/agents/" directory)
+                 (expand-file-name "~/.claude/agents/")))))
+
+(defun herdr-agent-codex-models (_directory)
+  "Return the models Codex last fetched into its model cache."
+  (let ((file (expand-file-name "models_cache.json" herdr-agent-codex-directory)))
+    (when (file-readable-p file)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (ignore-errors
+          (seq-keep (lambda (model) (gethash "slug" model))
+                    (gethash "models" (json-parse-buffer))))))))
+
+(defun herdr-agent-codex-profiles (_directory)
+  "Return the profiles Codex's configuration defines."
+  (let ((file (expand-file-name "config.toml" herdr-agent-codex-directory)))
+    (when (file-readable-p file)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (let (profiles)
+          (while (re-search-forward "^\\[profiles\\.\"?\\([^]\"]+\\)\"?\\]" nil t)
+            (push (match-string 1) profiles))
+          (nreverse profiles))))))
+
+(defun herdr-agent-omp-models (_directory)
+  "Return the model selectors Oh My Pi lists."
+  (with-temp-buffer
+    (when (eq 0 (ignore-errors
+                  (call-process "omp" nil '(t nil) nil "models" "ls" "--json")))
+      (goto-char (point-min))
+      (ignore-errors
+        (seq-keep (lambda (model) (gethash "selector" model))
+                  (gethash "models" (json-parse-buffer)))))))
 
 ;;;; Kept names
 

@@ -2273,6 +2273,101 @@ Emacs releases the attachment first and the two go together."
                     'session)))
       (should (equal started '("claude" "/tmp/wt/" ("--x") nil))))))
 
+(ert-deftest herdr-status-new-agent-passes-its-name-and-environment ()
+  (with-temp-buffer
+    (let (started)
+      (cl-letf (((symbol-function 'herdr-agent-start)
+                 (lambda (kind name &rest arguments)
+                   (setq started (list kind name (plist-get arguments :env)))
+                   'session)))
+        (herdr-status-new-agent "claude" "/tmp/wt/" nil nil "scout"
+                                '((ANTHROPIC_BASE_URL . ""))))
+      (should (equal started '("claude" "scout" ((ANTHROPIC_BASE_URL . ""))))))))
+
+(ert-deftest herdr-status-env-alist-keeps-empty-values ()
+  (should (equal (herdr-status--env-alist '("ANTHROPIC_BASE_URL=" "A=b=c"))
+                 '((ANTHROPIC_BASE_URL . "") (A . "b=c"))))
+  (should-error (herdr-status--env-alist '("NOVALUE")) :type 'user-error)
+  (should-error (herdr-status--env-alist '("=x")) :type 'user-error))
+
+(ert-deftest herdr-status-new-menu-launches-the-scope-with-the-harness-s-flags ()
+  (let (launched)
+    (cl-letf (((symbol-function 'herdr-status-new-agent)
+               (lambda (&rest arguments) (setq launched arguments))))
+      (herdr-status-new-menu-start
+       '(:harness "codex" :name "scout" :root "/tmp/wt/" :env ((X . "1"))
+         :extra "--search -c 'a=b c'")
+       '("--sandbox=read-only"))
+      (should (equal launched '("codex" "/tmp/wt/"
+                                ("--sandbox=read-only" "--search" "-c" "a=b c")
+                                nil "scout" ((X . "1")))))
+      (herdr-status-new-menu-resume '(:harness "claude") nil)
+      (should (equal launched '("claude" nil nil t nil nil))))))
+
+(ert-deftest herdr-status-harness-flags-prompt-by-description-and-complete-candidates ()
+  (let ((candidates '(("--model=" . ignore))))
+    (should (equal (herdr-status--harness-flag-spec '("-m" "model" "--model=") candidates)
+                   '("-m" "model" "--model=" :prompt "Model: "
+                     :reader herdr-status--read-harness-value)))
+    (should (equal (herdr-status--harness-flag-spec
+                    '("-p" "permission mode" "--permission-mode=" :choices ("plan"))
+                    candidates)
+                   '("-p" "permission mode" "--permission-mode=" :choices ("plan")
+                     :prompt "Permission mode: ")))
+    (should (equal (herdr-status--harness-flag-spec
+                    '("-m" "model" "--model=" :prompt "Which: " :reader own) candidates)
+                   '("-m" "model" "--model=" :prompt "Which: " :reader own)))))
+
+(defun herdr-status-tests--menu-keys ()
+  "Return the keys of the open menu's suffixes."
+  (mapcar (lambda (suffix) (oref suffix key)) transient--suffixes))
+
+(defun herdr-status-tests--menu-infix (key)
+  "Return the open menu's suffix on KEY."
+  (seq-find (lambda (suffix) (equal (oref suffix key) key)) transient--suffixes))
+
+(ert-deftest herdr-status-new-menu-keeps-a-configuration-per-harness ()
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'herdr-status--new-harness) (lambda () "codex"))
+              ((symbol-function 'herdr-status--new-agent-root) (lambda () "/tmp/proj/"))
+              ((symbol-function 'transient-save-values) #'ignore))
+      (let ((transient-values
+             (list (list 'herdr-status-new-menu-harnesses
+                         (cons "claude" (list :args '("--model=opus")
+                                              :env '((A . "")) :extra "--x")))))
+            (herdr-status--new-menu-set nil))
+        (unwind-protect
+            (progn
+              (transient-setup 'herdr-status-new-menu nil nil
+                               :scope (herdr-status--new-menu-scope))
+              (should (member "-s" (herdr-status-tests--menu-keys)))
+              (should-not (member "-d" (herdr-status-tests--menu-keys)))
+              (should-not (transient-get-value))
+              (let ((harness (herdr-status-tests--menu-infix "-h")))
+                (should (equal (oref harness value) "codex"))
+                (should (equal (transient-infix-read harness) "pi"))
+                (transient-infix-set harness "claude"))
+              (transient--init-transient)
+              (should (member "-d" (herdr-status-tests--menu-keys)))
+              (should-not (member "-s" (herdr-status-tests--menu-keys)))
+              (should (equal (transient-get-value) '("--model=opus")))
+              (should (equal (oref (herdr-status-tests--menu-infix "-e") value)
+                             '((A . ""))))
+              (should (equal (oref (herdr-status-tests--menu-infix "-w") value)
+                             "/tmp/proj/"))
+              (herdr-status--new-menu-put :env '((B . "1")))
+              (transient-set-value transient--prefix)
+              (should (equal (herdr-status--new-menu-config "claude")
+                             '(:args ("--model=opus") :env ((B . "1")) :extra "--x")))
+              (should (equal (cdr (assoc "claude" (alist-get 'herdr-status-new-menu-harnesses
+                                                             transient-values)))
+                             '(:args ("--model=opus") :env ((A . "")) :extra "--x")))
+              (transient-save-value transient--prefix)
+              (should (equal (cdr (assoc "claude" (alist-get 'herdr-status-new-menu-harnesses
+                                                             transient-values)))
+                             '(:args ("--model=opus") :env ((B . "1")) :extra "--x"))))
+          (transient-quit-all))))))
+
 (ert-deftest herdr-status-n-offers-the-worktrees-of-the-repository ()
   (let* ((repo (file-name-as-directory (file-truename (make-temp-file "herdr-repo" t))))
          (tree (concat repo ".worktrees/wt/")))
