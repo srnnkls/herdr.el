@@ -129,24 +129,55 @@ and friends."
      :arguments ((start) (continue "--continue")
                  (resume "--resume" :reference)
                  (branch "--resume" :reference "--fork-session"))
+     :flags (("-m" "model" "--model=")
+             ("-p" "permission mode" "--permission-mode="
+              :choices ("manual" "acceptEdits" "auto" "plan" "dontAsk"
+                        "bypassPermissions"))
+             ("-f" "effort" "--effort=" :choices ("low" "medium" "high" "xhigh" "max"))
+             ("-a" "agent" "--agent=")
+             ("-d" "skip permission checks" "--dangerously-skip-permissions"))
+     :candidates (("--model=" . herdr-agent-claude-models)
+                  ("--agent=" . herdr-agent-claude-agents))
      :sessions herdr-agent-claude-sessions
      :stash "\C-s")
     ("codex" :label "Codex"
      :arguments ((start) (continue "resume" "--last")
                  (resume "resume" :reference)
                  (branch "fork" :reference))
+     :flags (("-m" "model" "--model=")
+             ("-p" "profile" "--profile=")
+             ("-s" "sandbox" "--sandbox="
+              :choices ("read-only" "workspace-write" "danger-full-access"))
+             ("-a" "approval" "--ask-for-approval=" :choices ("on-request" "never"))
+             ("-c" "config" "--config=" :multi-value repeat))
+     :candidates (("--model=" . herdr-agent-codex-models)
+                  ("--profile=" . herdr-agent-codex-profiles))
      :sessions herdr-agent-codex-sessions)
     ("pi" :label "Pi"
      :arguments ((start) (continue "--continue")
                  (resume "--session" :reference)
-                 (branch "--fork" :reference)))
+                 (branch "--fork" :reference))
+     :flags (("-m" "model" "--model=")
+             ("-t" "thinking" "--thinking="
+              :choices ("off" "minimal" "low" "medium" "high" "xhigh"))))
     ("omp" :label "Oh My Pi"
      :arguments ((start) (continue "--continue")
                  (resume "--session" :reference)
-                 (branch "--fork" :reference))))
+                 (branch "--fork" :reference))
+     :flags (("-m" "model" "--model=")
+             ("-t" "thinking" "--thinking="
+              :choices ("off" "minimal" "low" "medium" "high" "xhigh" "max")))
+     :candidates (("--model=" . herdr-agent-omp-models))))
   "Harness descriptors keyed by Herdr agent kind.
 `:arguments' says how the harness starts, continues and resumes, and
 how it branches a copy of a session under a new one, where it can;
+`:flags', where given, are transient infix specifications of the
+harness's own options, which `herdr-status-new-menu' offers once the
+harness is chosen; their keys stay clear of the menu's own `-h', `-n',
+`-w', `-e' and `-x';
+`:candidates', where given, maps a flag's argument to a function of the
+agent's directory returning the values offered for it, while any other
+may be typed;
 `:sessions', where given, is a function of a directory returning the
 sessions started there, newest first, as lists of the reference `resume'
 takes, a title or nil, and the time the session was last written.

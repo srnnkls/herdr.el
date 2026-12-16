@@ -3514,5 +3514,31 @@ reached meanwhile."
                                     (seq-difference (buffer-list) buffers)))))
       (delete-directory root t))))
 
+(ert-deftest herdr-agent-merge-env-lets-the-caller-override-the-adapter ()
+  (should (equal (herdr-agent--merge-env '((A . "adapter") (B . "kept"))
+                                         '(("A" . "") (C . "new")))
+                 '((A . "") (C . "new") (B . "kept"))))
+  (should (equal (herdr-agent--merge-env 'opaque nil) 'opaque)))
+
+(ert-deftest herdr-agent-candidates-read-what-the-harnesses-keep ()
+  (let* ((home (file-name-as-directory (make-temp-file "herdr-candidates" t)))
+         (herdr-agent-codex-directory home)
+         (project (file-name-as-directory (expand-file-name "project" home))))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "models_cache.json" home)
+            (insert "{\"models\": [{\"slug\": \"gpt-6-luna\"}, {\"slug\": \"gpt-5.6-terra\"}]}"))
+          (with-temp-file (expand-file-name "config.toml" home)
+            (insert "model = \"x\"\n[profiles.fast]\nmodel = \"y\"\n[profiles.\"deep\"]\n"))
+          (make-directory (expand-file-name ".claude/agents/" project) t)
+          (with-temp-file (expand-file-name ".claude/agents/scout.md" project))
+          (should (equal (herdr-agent-codex-models project) '("gpt-6-luna" "gpt-5.6-terra")))
+          (should (equal (herdr-agent-codex-profiles project) '("fast" "deep")))
+          (should (member "scout" (herdr-agent-claude-agents project)))
+          (let ((process-environment (cons "ANTHROPIC_BASE_URL=" process-environment)))
+            (should (equal (herdr-agent-claude-models project)
+                           herdr-agent-claude-model-aliases))))
+      (delete-directory home t))))
+
 (provide 'herdr-agent-tests)
 ;;; herdr-agent-tests.el ends here
