@@ -3080,6 +3080,7 @@ flags of the chosen harness, which it starts from the next time."
           :description herdr-status--new-menu-flags-description
           :setup-children herdr-status--new-menu-flags]
   ["Launch"
+   ("n" "new" herdr-status-new-menu-start)
    ("N" "new" herdr-status-new-menu-start)
    ("r" "resume a past session" herdr-status-new-menu-resume)]
   (interactive)
