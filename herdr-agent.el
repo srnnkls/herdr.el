@@ -17,6 +17,8 @@
                   (table &optional initial bounds source-face))
 (declare-function cera-field-open-p "ext:cera" (&optional buffer))
 (declare-function cera-accept "ext:cera" ())
+(declare-function cera-input-text "ext:cera" ())
+(declare-function cera-set-input "ext:cera" (text))
 (declare-function herdr-status-harness-glyph "herdr-status" (entry &optional property))
 (defvar cera-input-prefix)
 
@@ -2085,8 +2087,9 @@ it rather than instead of it.  It is where a consumer puts what it can
 do about the agent the message goes to, reached through
 `herdr-message--pending'.  `C-<return>' sends without taking the cursor
 to the agent, where cera's own `RET' sends as `herdr-message-show-agent'
-says."
-  "C-<return>" #'herdr-message-send-in-place)
+says, and `cera-recall' reads the target agent's prompt history."
+  "C-<return>" #'herdr-message-send-in-place
+  "<remap> <cera-recall>" #'herdr-message-history-recall)
 
 (defvar herdr-message-minibuffer-map
   (let ((map (make-sparse-keymap)))
@@ -3017,9 +3020,10 @@ A message herdr-core delivered to the agent opens with such a tag."
                pasted))
     text))
 
-(defun herdr-agent-prompt-history (kind directories)
+(defun herdr-agent-prompt-history (kind &optional directories)
   "Return the prompts the harness KIND was sent, newest first, without repeats.
-A history that records each prompt's project keeps those of DIRECTORIES."
+A history that records each prompt's project keeps those of DIRECTORIES;
+nil keeps prompts from every project."
   (when-let* ((file (alist-get kind herdr-agent-history-files nil nil #'equal))
               (file (expand-file-name file))
               ((file-readable-p file)))
@@ -3028,48 +3032,141 @@ A history that records each prompt's project keeps those of DIRECTORIES."
                                       (json-serialize (directory-file-name
                                                        (expand-file-name directory)))))
                             (delq nil directories)))
+          (seen (make-hash-table :test #'equal))
           prompts)
       (with-temp-buffer
         (insert-file-contents file)
         (goto-char (point-max))
         (while (= 0 (forward-line -1))
           (let ((line (buffer-substring-no-properties (point) (line-end-position))))
-            (when (or (not (string-search "\"project\":" line))
+            (when (or (null projects)
+                      (not (string-search "\"project\":" line))
                       (seq-some (lambda (project) (string-search project line))
                                 projects))
               (when-let* ((record (ignore-errors (json-parse-string line)))
                           (text (herdr-agent--history-text record))
                           ((not (string-blank-p text)))
-                          ((not (string-match-p herdr-agent-history-ignore text))))
+                          ((not (string-match-p herdr-agent-history-ignore text)))
+                          ((not (gethash text seen))))
+                (puthash text t seen)
                 (push text prompts))))))
-      (delete-dups (nreverse prompts)))))
+      (nreverse prompts))))
 
-(defun herdr-agent-history-here ()
-  "Put a prompt this agent's harness was sent before into its input.
-The prompts are those of this project in the harness's own history,
-and a draft standing in the input starts the search; the one chosen
-replaces the input and the terminal takes the keyboard."
+(defvar-keymap herdr-agent-history-map
+  :doc "Bindings active while reading an agent's prompt history."
+  "C-r" #'herdr-agent-history-toggle-global
+  "M-g" #'herdr-agent-history-toggle-global)
+
+(defvar herdr-agent--history-active nil
+  "Non-nil while reading an agent's prompt history.")
+
+(defun herdr-agent-history-toggle-global ()
+  "Switch the prompt history reader between this project and all projects."
   (interactive)
-  (let* ((target (herdr-agent--here))
-         (draft (herdr-agent-draft target))
-         (entry (herdr--entry-for-target target))
-         (prompts (or (herdr-agent-prompt-history
-                       (alist-get 'agent entry)
-                       (list (alist-get 'cwd entry) (herdr-entry-directory entry)))
+  (unless (and (minibufferp) herdr-agent--history-active)
+    (user-error "No agent prompt history is active"))
+  (throw 'herdr-agent-history-toggle
+         (cons 'toggle (minibuffer-contents-no-properties))))
+
+(defun herdr-agent--history-read (prompts initial global)
+  "Read a prompt from PROMPTS starting at INITIAL for scope GLOBAL.
+Return (select . PROMPT) when one is picked, or (toggle . INPUT) when
+`herdr-agent-history-toggle-global' flips the scope."
+  (let ((herdr-agent--history-active t)
+        (prompt (if global
+                    "Prompt [global] (C-r project): "
+                  "Prompt [project] (C-r global): ")))
+    (catch 'herdr-agent-history-toggle
+      (minibuffer-with-setup-hook
+          (:append
+           (lambda ()
+             (use-local-map
+              (make-composed-keymap herdr-agent-history-map
+                                    (current-local-map)))))
+        (cons 'select
+              (completing-read
+               prompt
+               (lambda (string predicate action)
+                 (if (eq action 'metadata)
+                     '(metadata (display-sort-function . identity))
+                   (complete-with-action action prompts string predicate)))
+               nil t initial))))))
+
+(defun herdr-agent--read-prompt-history (target &optional initial global)
+  "Read a prompt from TARGET's harness history, starting at INITIAL.
+The prompts are those of TARGET's project in its harness's own history,
+or every project when GLOBAL is non-nil; \\<herdr-agent-history-map>\
+\\[herdr-agent-history-toggle-global] toggles between the two while
+searching.  Falls back to `herdr-message-history' when the harness has
+no history of its own."
+  (let* ((entry (herdr--entry-for-target target))
+         (kind (alist-get 'agent entry))
+         (directories (list (alist-get 'cwd entry) (herdr-entry-directory entry)))
+         (global (and global t))
+         cache
+         (list-for
+          (lambda (unfiltered)
+            (let ((cached (assq unfiltered cache)))
+              (unless cached
+                (let ((found (herdr-agent-prompt-history
+                              kind (unless unfiltered directories))))
+                  (setq cached (cons unfiltered found))
+                  (push cached cache)))
+              (cdr cached))))
+         (prompts (or (funcall list-for global)
+                      (unless global
+                        (when-let* ((unfiltered (funcall list-for t)))
+                          (setq global t)
+                          unfiltered))
                       herdr-message-history
                       (user-error "No prompts sent to %s"
                                   (herdr-message--target-label target))))
-         (prompt (completing-read
-                  "Prompt: "
-                  (lambda (string predicate action)
-                    (if (eq action 'metadata)
-                        '(metadata (display-sort-function . identity))
-                      (complete-with-action action prompts string predicate)))
-                  nil t draft)))
+         choice)
+    (while (not choice)
+      (pcase (herdr-agent--history-read prompts initial global)
+        (`(select . ,selected)
+         (setq choice selected))
+        (`(toggle . ,input)
+         (setq initial input)
+         (let* ((next (not global))
+                (next-prompts (funcall list-for next)))
+           (if next-prompts
+               (setq global next
+                     prompts next-prompts)
+             (message "No %s prompts" (if next "global" "project")))))))
+    choice))
+
+(defun herdr-agent-history-here (&optional global)
+  "Put a prompt this agent's harness was sent before into its input.
+The prompts are those of this project in the harness's own history, or
+every project when GLOBAL is non-nil; \\<herdr-agent-history-map>\
+\\[herdr-agent-history-toggle-global] toggles between the two while
+searching.  A draft standing in the input starts the search; the one
+chosen replaces the input and the terminal takes the keyboard."
+  (interactive "P")
+  (let* ((target (herdr-agent--here))
+         (choice (herdr-agent--read-prompt-history
+                  target (herdr-agent-draft target) global)))
     (herdr-terminal-send herdr-agent-prompt-clear)
-    (herdr-terminal-paste prompt)
+    (herdr-terminal-paste choice)
     (when (fboundp 'evil-insert-state)
       (evil-insert-state))))
+
+(defun herdr-message-history-recall (&optional global)
+  "Replace the message field's input with a prompt from the target's history.
+The prompts are those of the target's project in its harness's own
+history, or every project when GLOBAL is non-nil;
+\\<herdr-agent-history-map>\\[herdr-agent-history-toggle-global] toggles
+between the two while searching.  What is already written in the field
+starts the search."
+  (interactive "P")
+  (let ((target (or (car-safe herdr-message--pending)
+                    (user-error "No message field is open"))))
+    (cera-set-input
+     (herdr-agent--read-prompt-history
+      target
+      (and (fboundp 'cera-input-text) (cera-input-text))
+      global))))
 
 (defcustom herdr-agent-output-regexp "^ +[⎿└] +"
   "Regexp of the line where a tool's output opens in an agent's terminal.
