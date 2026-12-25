@@ -3066,8 +3066,9 @@ harness shows its own `:flags' from `herdr-agent-harnesses', offering
 its `:candidates'.  The worktree starts as the directory at point.  Each
 environment entry is NAME=VALUE, where an empty VALUE leaves NAME empty,
 as `ANTHROPIC_BASE_URL=' does.  Extra flags are split as a shell would.
-\\`C-x s' sets, and \\`C-x C-s' saves, the flags, environment and extra
-flags of the chosen harness, which it starts from the next time."
+`transient-set' sets, and `transient-save' saves, the flags, environment
+and extra flags of the chosen harness, which it starts from the next
+time."
   :class 'herdr-status--new-menu-prefix
   :refresh-suffixes t
   ["Agent"
