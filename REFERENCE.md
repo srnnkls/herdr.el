@@ -213,6 +213,7 @@ installed. `herdr-status-dispatch` mirrors the keys above and closes on `?`.
 | cera field (`herdr-message-field-map` over cera's keys) | `RET`, `C-c C-c` | send |
 | | `C-c C-k`, `C-g` | cancel |
 | | `C-<return>` | `herdr-message-send-in-place` |
+| | `C-r` | `herdr-message-history-recall` |
 
 ## User options
 
