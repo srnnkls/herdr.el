@@ -3076,10 +3076,9 @@ flags of the chosen harness, which it starts from the next time."
    ("-w" herdr-status-new-menu:worktree)
    ("-e" herdr-status-new-menu:env)
    ("-x" herdr-status-new-menu:extra)]
-  [:description
-   herdr-status--new-menu-flags-description
-   :setup-children
-   herdr-status--new-menu-flags]
+  [:class transient-column
+          :description herdr-status--new-menu-flags-description
+          :setup-children herdr-status--new-menu-flags]
   ["Launch"
    ("N" "new" herdr-status-new-menu-start)
    ("r" "resume a past session" herdr-status-new-menu-resume)]
